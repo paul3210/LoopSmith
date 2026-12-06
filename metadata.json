@@ -1,0 +1,6 @@
+{
+  "name": "LoopSmith",
+  "description": "Production Kotlin Android game targeting API 36 with hardware-accelerated SurfaceView, procedural PCM AudioTrack synthesis, Play Billing, AdMob, and interactive browser arena.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

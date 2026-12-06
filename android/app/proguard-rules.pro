@@ -1,0 +1,5 @@
+-keepattributes *Annotation*
+-keep class com.loopsmith.game.** { *; }
+-keep class com.android.billingclient.api.** { *; }
+-keep class com.google.android.gms.ads.** { *; }
+-dontwarn com.google.errorprone.annotations.**
