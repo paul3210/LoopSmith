@@ -278,7 +278,7 @@ class MonetizationManager(
         // Play Billing 9.1.0 returns QueryProductDetailsResult containing productDetailsList
         billingClient.queryProductDetailsAsync(params) { billingResult, queryProductDetailsResult ->
             if (billingResult.responseCode == BillingClient.BillingResponseCode.OK) {
-                for (details in queryProductDetailsResult.productDetailsList) {
+                for (details in queryProductDetailsResult.productDetailsList.orEmpty()) {
                     productDetailsCache[details.productId] = details
                 }
                 mainHandler.post { onStateChanged() }
@@ -312,7 +312,7 @@ class MonetizationManager(
 
     override fun onPurchasesUpdated(
         billingResult: BillingResult,
-        purchases: MutableList<Purchase>?
+        purchases: List<Purchase>?
     ) {
         when (billingResult.responseCode) {
             BillingClient.BillingResponseCode.OK -> {
