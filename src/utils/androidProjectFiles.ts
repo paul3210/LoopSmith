@@ -36,53 +36,73 @@ const FILE_META: Record<
   },
   'LoopEngine.kt': {
     group: 'Core Gameplay (Kotlin)',
-    summary: 'Node physics, lasso intersection, ray-casting capture, Magenta chain zaps, 18dp graze, Overload ring, Waves & Fever',
+    summary: 'HOME/PLAYING/PAUSED/GAME_OVER/SHOP states, Armory upgrades & skins, tutorial, physics, and ray-casting',
     order: 4,
   },
   'GameView.kt': {
     group: 'Core Gameplay (Kotlin)',
-    summary: 'Hardware-accelerated 60 FPS SurfaceView rendering #070913 arena, Prismatic VIP trail, Shop modal & Game Over opt-ins',
+    summary: 'Hardware SurfaceView rendering 6x11 #090C14 grid, HUD, Home ring, overlays, and routing to ShopScreen',
     order: 5,
+  },
+  'ShopScreen.kt': {
+    group: 'Core Gameplay (Kotlin)',
+    summary: 'Dedicated full-screen Armory page with Upgrades, live-orbit Skins, Gold VIP Hero shimmer & Free Supply Drop',
+    order: 6,
   },
   'MonetizationManager.kt': {
     group: 'Core Gameplay (Kotlin)',
-    summary: 'Play Billing 9.1.0 (vip_founder + consumables) & AdMob 25.5.0 opt-in Rewarded Ads with ConnectivityManager check',
-    order: 6,
+    summary: 'Play Billing 9.1.0 (vip_founder + consumables + status) & AdMob 25.5.0 opt-in Rewarded Ads (+150 Coins, Revive, 2x)',
+    order: 7,
   },
   'build.gradle.kts': {
     group: 'Gradle & Manifest',
-    summary: 'Gradle Kotlin DSL targeting API 36, minSdk 24, JDK 17, Play Billing 9.1.0 & AdMob 25.5.0',
+    summary: 'Gradle Kotlin DSL targeting API 36, minSdk 24, Kotlin 2.3.0 compilerOptions DSL, Billing 9.1.0 & AdMob 25.5.0',
     order: 7,
   },
   'libs.versions.toml': {
     group: 'Gradle & Manifest',
-    summary: 'Version catalog pinning AGP 8.7.3, Kotlin 2.1.0, Billing 9.1.0, and Play Services Ads 25.5.0',
+    summary: 'Version catalog pinning AGP 8.9.1, Kotlin 2.3.0, Billing 9.1.0, and Play Services Ads 25.5.0',
     order: 8,
   },
   'AndroidManifest.xml': {
     group: 'Gradle & Manifest',
-    summary: 'INTERNET, ACCESS_NETWORK_STATE, VIBRATE permissions and AdMob test App ID metadata',
+    summary: 'Launcher icon/roundIcon attributes, INTERNET, ACCESS_NETWORK_STATE, VIBRATE permissions, and AdMob test App ID',
     order: 9,
+  },
+  'ic_launcher.xml': {
+    group: 'Gradle & Manifest',
+    summary: 'Adaptive API 26+ square launcher icon wrapping artwork on #090C14 obsidian background',
+    order: 10,
+  },
+  'ic_launcher_round.xml': {
+    group: 'Gradle & Manifest',
+    summary: 'Adaptive API 26+ round launcher icon wrapping inset artwork on #090C14 obsidian background',
+    order: 11,
+  },
+  'colors.xml': {
+    group: 'Gradle & Manifest',
+    summary: 'Adaptive launcher obsidian background color (#090C14)',
+    order: 12,
   },
   'settings.gradle.kts': {
     group: 'Gradle & Manifest',
     summary: 'Project repositories and :app module declaration',
-    order: 10,
+    order: 13,
   },
   'proguard-rules.pro': {
     group: 'Gradle & Manifest',
     summary: 'R8 keep rules for com.loopsmith.game, BillingClient, and Google Mobile Ads',
-    order: 11,
+    order: 14,
   },
   'themes.xml': {
     group: 'Gradle & Manifest',
     summary: 'Zero-dependency DeviceDefault fullscreen dark window theme',
-    order: 12,
+    order: 15,
   },
   'strings.xml': {
     group: 'Gradle & Manifest',
     summary: 'Application display name resource',
-    order: 13,
+    order: 16,
   },
 };
 

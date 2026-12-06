@@ -32,7 +32,15 @@ import kotlin.math.min
 enum class RewardedActionType {
     REVIVE,
     DOUBLE_COINS,
-    MYTHIC_UPGRADE
+    MYTHIC_UPGRADE,
+    FREE_COINS_150
+}
+
+enum class BillingStoreStatus {
+    CONNECTING,
+    READY,
+    UNAVAILABLE,
+    OFFLINE
 }
 
 class MonetizationManager(
@@ -51,6 +59,12 @@ class MonetizationManager(
     private val productDetailsCache = ConcurrentHashMap<String, ProductDetails>()
     private var reconnectAttempt = 0
     private var isConnecting = false
+
+    @Volatile
+    private var storeStatus: BillingStoreStatus = BillingStoreStatus.CONNECTING
+
+    @Volatile
+    private var isQueryingProducts: Boolean = false
 
     @Volatile
     private var rewardedAd: RewardedAd? = null
@@ -80,7 +94,9 @@ class MonetizationManager(
     }
 
     fun restoreAndRefresh() {
-        if (!billingClient.isReady) {
+        if (!isOnline()) {
+            storeStatus = BillingStoreStatus.OFFLINE
+        } else if (!billingClient.isReady) {
             startBillingConnection()
         } else {
             queryPurchasesInternal()
@@ -123,6 +139,29 @@ class MonetizationManager(
             caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
     }
 
+    fun getStoreStatus(): BillingStoreStatus {
+        if (!isOnline()) return BillingStoreStatus.OFFLINE
+        return storeStatus
+    }
+
+    fun getBillingStatusLabel(): String {
+        if (!isOnline()) return "OFFLINE · EARN COINS IN ARENA"
+        return when (storeStatus) {
+            BillingStoreStatus.READY -> {
+                if (productDetailsCache.isEmpty() && isQueryingProducts) {
+                    "LOADING PLAY STORE..."
+                } else if (productDetailsCache.isEmpty()) {
+                    "PLAY DEBUG / SIDELOAD MODE"
+                } else {
+                    "GOOGLE PLAY STORE READY"
+                }
+            }
+            BillingStoreStatus.CONNECTING -> "CONNECTING TO PLAY STORE..."
+            BillingStoreStatus.UNAVAILABLE -> "PLAY STORE UNAVAILABLE (SIDELOAD)"
+            BillingStoreStatus.OFFLINE -> "OFFLINE · EARN COINS IN ARENA"
+        }
+    }
+
     fun isRewardedActionAvailable(): Boolean {
         if (isVip()) return true
         return isOnline() && rewardedAd != null
@@ -131,8 +170,23 @@ class MonetizationManager(
     fun isRewardedAdReady(): Boolean = rewardedAd != null
 
     fun getFormattedPrice(productId: String, fallback: String): String {
-        val details = productDetailsCache[productId] ?: return fallback
-        return details.oneTimePurchaseOfferDetails?.formattedPrice ?: fallback
+        if (!isOnline()) return "OFFLINE"
+        val details = productDetailsCache[productId]
+        if (details != null) {
+            return details.oneTimePurchaseOfferDetails?.formattedPrice ?: fallback
+        }
+        return when (storeStatus) {
+            BillingStoreStatus.CONNECTING -> "LOADING..."
+            BillingStoreStatus.UNAVAILABLE -> "N/A"
+            BillingStoreStatus.READY -> if (isQueryingProducts) "LOADING..." else fallback
+            BillingStoreStatus.OFFLINE -> "OFFLINE"
+        }
+    }
+
+    fun isProductPurchasable(productId: String): Boolean {
+        if (!isOnline()) return false
+        if (productId == PRODUCT_VIP_FOUNDER && isVip()) return false
+        return billingClient.isReady && productDetailsCache.containsKey(productId)
     }
 
     fun launchPurchase(activity: Activity, productId: String) {
@@ -144,16 +198,20 @@ class MonetizationManager(
             onStatusMessage("Founder's VIP Pass already owned")
             return
         }
+        if (storeStatus == BillingStoreStatus.UNAVAILABLE) {
+            onStatusMessage("Play Store unavailable in sideloaded build")
+            return
+        }
         if (!billingClient.isReady) {
             startBillingConnection()
-            onStatusMessage("Connecting to Google Play...")
+            onStatusMessage("Connecting to Google Play Store...")
             return
         }
 
         val details = productDetailsCache[productId]
         if (details == null) {
             queryProductDetails()
-            onStatusMessage("Loading store item, try again")
+            onStatusMessage("Store items syncing from Google Play...")
             return
         }
 
@@ -230,23 +288,43 @@ class MonetizationManager(
     }
 
     private fun startBillingConnection() {
+        if (!isOnline()) {
+            storeStatus = BillingStoreStatus.OFFLINE
+            return
+        }
         if (billingClient.isReady || isConnecting) return
         isConnecting = true
+        storeStatus = BillingStoreStatus.CONNECTING
 
         billingClient.startConnection(object : BillingClientStateListener {
             override fun onBillingSetupFinished(billingResult: BillingResult) {
                 isConnecting = false
-                if (billingResult.responseCode == BillingClient.BillingResponseCode.OK) {
-                    reconnectAttempt = 0
-                    queryProductDetails()
-                    queryPurchasesInternal()
-                } else {
-                    scheduleBillingReconnect()
+                when (billingResult.responseCode) {
+                    BillingClient.BillingResponseCode.OK -> {
+                        reconnectAttempt = 0
+                        storeStatus = BillingStoreStatus.READY
+                        queryProductDetails()
+                        queryPurchasesInternal()
+                    }
+                    BillingClient.BillingResponseCode.BILLING_UNAVAILABLE,
+                    BillingClient.BillingResponseCode.FEATURE_NOT_SUPPORTED -> {
+                        storeStatus = BillingStoreStatus.UNAVAILABLE
+                        mainHandler.post { onStateChanged() }
+                    }
+                    else -> {
+                        if (reconnectAttempt >= 2) {
+                            storeStatus = BillingStoreStatus.UNAVAILABLE
+                        } else {
+                            scheduleBillingReconnect()
+                        }
+                        mainHandler.post { onStateChanged() }
+                    }
                 }
             }
 
             override fun onBillingServiceDisconnected() {
                 isConnecting = false
+                storeStatus = BillingStoreStatus.CONNECTING
                 scheduleBillingReconnect()
             }
         })
@@ -259,6 +337,7 @@ class MonetizationManager(
     }
 
     private fun queryProductDetails() {
+        isQueryingProducts = true
         val products = listOf(
             PRODUCT_VIP_FOUNDER,
             PRODUCT_SPARKS_10,
@@ -277,12 +356,13 @@ class MonetizationManager(
 
         // Play Billing 9.1.0 returns QueryProductDetailsResult containing productDetailsList
         billingClient.queryProductDetailsAsync(params) { billingResult, queryProductDetailsResult ->
+            isQueryingProducts = false
             if (billingResult.responseCode == BillingClient.BillingResponseCode.OK) {
                 for (details in queryProductDetailsResult.productDetailsList.orEmpty()) {
                     productDetailsCache[details.productId] = details
                 }
-                mainHandler.post { onStateChanged() }
             }
+            mainHandler.post { onStateChanged() }
         }
     }
 
@@ -332,8 +412,12 @@ class MonetizationManager(
             BillingClient.BillingResponseCode.ITEM_ALREADY_OWNED -> {
                 queryPurchasesInternal()
             }
+            BillingClient.BillingResponseCode.BILLING_UNAVAILABLE -> {
+                storeStatus = BillingStoreStatus.UNAVAILABLE
+                mainHandler.post { onStatusMessage("Play Store unavailable on this build") }
+            }
             else -> {
-                mainHandler.post { onStatusMessage("Store unavailable (${billingResult.responseCode})") }
+                mainHandler.post { onStatusMessage("Play Store syncing (${billingResult.responseCode})") }
             }
         }
     }

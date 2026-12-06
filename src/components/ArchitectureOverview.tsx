@@ -19,7 +19,7 @@ export const ArchitectureOverview: React.FC<ArchitectureOverviewProps> = ({ file
         </div>
         <div className="rounded-xl border border-white/10 bg-[#101622] p-5">
           <div className="text-xs text-slate-400">Toolchain</div>
-          <div className="mt-1.5 text-2xl font-mono font-semibold text-white">JDK 17</div>
+          <div className="mt-1.5 text-2xl font-mono font-semibold text-white">Kotlin 2.3.0</div>
         </div>
         <div className="rounded-xl border border-white/10 bg-[#101622] p-5">
           <div className="text-xs text-slate-400">Project Files</div>
@@ -38,19 +38,19 @@ export const ArchitectureOverview: React.FC<ArchitectureOverviewProps> = ({ file
       <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
         <div className="rounded-xl border border-white/10 bg-[#101622] p-6">
           <h3 className="text-lg font-display font-semibold text-white">
-            01. MainActivity & GameView Surface
+            01. Home Showcase & SurfaceView Engine
           </h3>
           <p className="mt-2.5 text-sm text-slate-300 leading-relaxed">
-            MainActivity configures edge-to-edge immersive fullscreen across API 24–36 with FLAG_KEEP_SCREEN_ON and hosts GameView directly. GameView runs a 60 FPS SurfaceView render thread using lockHardwareCanvas on API 26+ with @Suppress("DEPRECATION") lockCanvas fallback on API 24–25.
+            Launches into a live #090C14 obsidian grid showcase with drifting nodes behind a pulsing electric cyan (#00F0FF) ring, PLAY, SHOP, and HOW TO PLAY pills, Pause controls, and hardware-accelerated 60 FPS SurfaceView rendering.
           </p>
         </div>
 
         <div className="rounded-xl border border-white/10 bg-[#101622] p-6">
           <h3 className="text-lg font-display font-semibold text-white">
-            02. LoopEngine Geometry & Gameplay Rules
+            02. Conditional Ghost-Loop Tutorial & Physics
           </h3>
           <p className="mt-2.5 text-sm text-slate-300 leading-relaxed">
-            LoopEngine handles one-thumb lasso resampling, segment self-intersection, ray-casting point-in-polygon capture, Magenta Pulse chain-reaction zaps, 18dp close-call "+2x GRAZE" detection, Overload Perimeter pressure, 45s/15s Tempo Waves, 8s Fever Mode, and SharedPreferences saves.
+            First-time runs (persisted via has_seen_tutorial) or manual HOW TO PLAY replays freeze red hazards and animate a dotted cyan ghost loop until touch-down, seamlessly transitioning into lasso capture, 18dp grazes, Overload, Waves, and Fever.
           </p>
         </div>
 
@@ -65,10 +65,10 @@ export const ArchitectureOverview: React.FC<ArchitectureOverviewProps> = ({ file
 
         <div className="rounded-xl border border-white/10 bg-[#101622] p-6">
           <h3 className="text-lg font-display font-semibold text-white">
-            04. Play Billing 9.1.0 & AdMob 25.5.0
+            04. Play Billing 9.1.0, AdMob 25.5.0 & Trail Shop
           </h3>
           <p className="mt-2.5 text-sm text-slate-300 leading-relaxed">
-            MonetizationManager integrates Play Billing 9.1.0 (QueryProductDetailsResult, acknowledgePurchase for vip_founder, consumeAsync for sparks_10/sparks_50/coins_5000) and opt-in AdMob 25.5.0 Rewarded Ads gated by ConnectivityManager, with 0-second instant claims for VIPs.
+            MonetizationManager wires Play Billing 9.1.0 (vip_founder + Sparks/Coins packs with sideload/loading status labels) and opt-in AdMob 25.5.0 ads (+150 Coins, Revive, 2x Coins). The Visual Shop renders custom icon badges and Coin-unlockable Trail Glow previews.
           </p>
         </div>
       </div>

@@ -1,5 +1,13 @@
 import React, { useEffect, useRef, useState, useCallback } from 'react';
-import { Volume2, VolumeX, RotateCcw } from 'lucide-react';
+import {
+  Volume2,
+  VolumeX,
+  RotateCcw,
+  Pause,
+  Play,
+  Home,
+  ShoppingBag,
+} from 'lucide-react';
 import {
   Vec2,
   findSelfIntersection,
@@ -8,10 +16,20 @@ import {
   pointToSegmentDistanceSq,
 } from '../utils/geometryMath';
 import { webSoundEngine } from '../utils/webSoundEngine';
+import {
+  ShopScreen,
+  ArmoryUpgradeId,
+  ArmoryUpgradeDef,
+  SkinId,
+  SkinDef,
+  ARMORY_MAX_LEVEL,
+  SKIN_OPTIONS,
+  getUpgradeCost,
+} from './ShopScreen';
 
 type NodeType = 'CYAN' | 'GOLD' | 'MAGENTA_PULSE' | 'RED_HAZARD';
 type TempoWave = 'ESCALATING_HAZARDS' | 'GOLD_RUSH';
-type EngineState = 'PLAYING' | 'GAME_OVER';
+type EngineState = 'HOME' | 'PLAYING' | 'PAUSED' | 'GAME_OVER';
 
 interface GameNode {
   id: number;
@@ -19,6 +37,7 @@ interface GameNode {
   vel: Vec2;
   type: NodeType;
   radius: number;
+  hitRadius: number;
   phase: number;
   rotation: number;
   spawnGrace: number;
@@ -76,20 +95,88 @@ interface Callout {
 
 const KEY_HIGH = 'loopsmith_save_high_v2';
 const KEY_COINS = 'loopsmith_save_coins_v2';
+const KEY_SPARKS = 'loopsmith_save_sparks_v2';
 const KEY_RUNS = 'loopsmith_save_runs_v2';
+const KEY_TUTORIAL = 'loopsmith_has_seen_tutorial_v1';
+const KEY_TRAILS = 'loopsmith_unlocked_trails_v1';
+const KEY_EQUIPPED_TRAIL = 'loopsmith_equipped_trail_v1';
+const KEY_UPGRADES = 'loopsmith_armory_upgrades_v1';
+const KEY_VIP = 'loopsmith_vip_pass_v1';
+
+const DEFAULT_UPGRADES: Record<ArmoryUpgradeId, number> = {
+  fever_magnet: 0,
+  shield_matrix: 0,
+  combo_multiplier: 0,
+  coin_surge: 0,
+};
+
+function mapLegacySkinId(id: string | null | undefined): SkinId {
+  switch (id) {
+    case 'solar_gold':
+    case 'prismatic':
+    case 'solar_flare_gold':
+      return 'solar_flare_gold';
+    case 'plasma_magenta':
+    case 'void_pulse':
+      return 'void_pulse';
+    case 'emerald_matrix':
+      return 'emerald_matrix';
+    default:
+      return 'cyber_cyan';
+  }
+}
+
+function loadUnlockedSkins(): SkinId[] {
+  try {
+    const raw = localStorage.getItem(KEY_TRAILS);
+    const parsed = raw ? (JSON.parse(raw) as string[]) : [];
+    const mapped = Array.from(new Set(parsed.map((id) => mapLegacySkinId(id))));
+    if (!mapped.includes('cyber_cyan')) mapped.unshift('cyber_cyan');
+    return mapped;
+  } catch {
+    return ['cyber_cyan'];
+  }
+}
+
+function loadArmoryUpgrades(): Record<ArmoryUpgradeId, number> {
+  try {
+    const raw = localStorage.getItem(KEY_UPGRADES);
+    const parsed = raw ? (JSON.parse(raw) as Partial<Record<ArmoryUpgradeId, number>>) : {};
+    return {
+      fever_magnet: Math.min(ARMORY_MAX_LEVEL, Math.max(0, parsed.fever_magnet ?? 0)),
+      shield_matrix: Math.min(ARMORY_MAX_LEVEL, Math.max(0, parsed.shield_matrix ?? 0)),
+      combo_multiplier: Math.min(ARMORY_MAX_LEVEL, Math.max(0, parsed.combo_multiplier ?? 0)),
+      coin_surge: Math.min(ARMORY_MAX_LEVEL, Math.max(0, parsed.coin_surge ?? 0)),
+    };
+  } catch {
+    return { ...DEFAULT_UPGRADES };
+  }
+}
 
 export const LoopSmithCanvas: React.FC = () => {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const [muted, setMuted] = useState(false);
+  const [shopOpen, setShopOpen] = useState(false);
+
+  const [upgradeLevels, setUpgradeLevels] = useState<Record<ArmoryUpgradeId, number>>(() =>
+    loadArmoryUpgrades()
+  );
+  const [unlockedSkins, setUnlockedSkins] = useState<SkinId[]>(() => loadUnlockedSkins());
+  const [equippedSkin, setEquippedSkin] = useState<SkinId>(() =>
+    mapLegacySkinId(localStorage.getItem(KEY_EQUIPPED_TRAIL))
+  );
+  const [isVip, setIsVip] = useState<boolean>(() => localStorage.getItem(KEY_VIP) === 'true');
 
   const [hud, setHud] = useState(() => ({
-    state: 'PLAYING' as EngineState,
+    state: 'HOME' as EngineState,
     score: 0,
     highScore: Number(localStorage.getItem(KEY_HIGH) || '0'),
     totalCoins: Number(localStorage.getItem(KEY_COINS) || '0'),
+    sparks: Number(localStorage.getItem(KEY_SPARKS) || '0'),
     runCount: Number(localStorage.getItem(KEY_RUNS) || '0'),
     runCoins: 0,
     combo: 1,
+    shieldCharges: 0,
     overload: 0,
     fever: 0,
     feverTime: 0,
@@ -97,12 +184,14 @@ export const LoopSmithCanvas: React.FC = () => {
     waveType: 'ESCALATING_HAZARDS' as TempoWave,
     waveTimeRemaining: 45,
     gameOverReason: '',
+    tutorialActive: false,
   }));
 
   const simRef = useRef({
-    state: 'PLAYING' as EngineState,
-    width: 640,
-    height: 580,
+    state: 'HOME' as EngineState,
+    shopOpen: false,
+    width: 390,
+    height: 715,
     nextId: 1,
     timeSec: 0,
     hitStop: 0,
@@ -110,7 +199,17 @@ export const LoopSmithCanvas: React.FC = () => {
     score: 0,
     highScore: Number(localStorage.getItem(KEY_HIGH) || '0'),
     totalCoins: Number(localStorage.getItem(KEY_COINS) || '0'),
+    sparks: Number(localStorage.getItem(KEY_SPARKS) || '0'),
     runCount: Number(localStorage.getItem(KEY_RUNS) || '0'),
+    hasSeenTutorial: localStorage.getItem(KEY_TUTORIAL) === 'true',
+    tutorialActive: false,
+    tutorialAlpha: 0,
+    tutorialCenter: { x: 195, y: 386 },
+    tutorialRadius: 82,
+    equippedSkin: mapLegacySkinId(localStorage.getItem(KEY_EQUIPPED_TRAIL)),
+    isVip: localStorage.getItem(KEY_VIP) === 'true',
+    upgrades: loadArmoryUpgrades(),
+    shieldCharges: 0,
     runCoins: 0,
     combo: 1,
     comboTimer: 0,
@@ -140,6 +239,22 @@ export const LoopSmithCanvas: React.FC = () => {
     webSoundEngine.enabled = !muted;
   }, [muted]);
 
+  useEffect(() => {
+    simRef.current.shopOpen = shopOpen;
+  }, [shopOpen]);
+
+  useEffect(() => {
+    simRef.current.equippedSkin = equippedSkin;
+  }, [equippedSkin]);
+
+  useEffect(() => {
+    simRef.current.upgrades = upgradeLevels;
+  }, [upgradeLevels]);
+
+  useEffect(() => {
+    simRef.current.isVip = isVip;
+  }, [isVip]);
+
   const syncHud = useCallback(() => {
     const s = simRef.current;
     setHud({
@@ -147,9 +262,11 @@ export const LoopSmithCanvas: React.FC = () => {
       score: s.score,
       highScore: s.highScore,
       totalCoins: s.totalCoins,
+      sparks: s.sparks,
       runCount: s.runCount,
       runCoins: s.runCoins,
       combo: s.combo,
+      shieldCharges: s.shieldCharges,
       overload: s.overload,
       fever: s.fever,
       feverTime: s.feverTime,
@@ -157,15 +274,16 @@ export const LoopSmithCanvas: React.FC = () => {
       waveType: s.waveType,
       waveTimeRemaining: s.waveRemaining,
       gameOverReason: s.gameOverReason,
+      tutorialActive: s.tutorialActive,
     });
   }, []);
 
   const nodeColor = (type: NodeType): string => {
     switch (type) {
       case 'CYAN':
-        return '#22D3EE';
+        return '#00F0FF';
       case 'GOLD':
-        return '#FACC15';
+        return '#FFB800';
       case 'MAGENTA_PULSE':
         return '#E879F9';
       case 'RED_HAZARD':
@@ -174,16 +292,49 @@ export const LoopSmithCanvas: React.FC = () => {
   };
 
   const comboTrailColor = (s: typeof simRef.current): string => {
+    const skin = SKIN_OPTIONS.find((item) => item.id === s.equippedSkin);
+    if (s.equippedSkin !== 'cyber_cyan' && skin) return skin.primary;
+    if (s.isVip) return '#FFB800';
     if (s.feverTime > 0 || s.combo >= 10) return '#E879F9';
-    if (s.combo >= 6) return '#FACC15';
+    if (s.combo >= 6) return '#FFB800';
     if (s.combo >= 3) return '#34D399';
-    return '#22D3EE';
+    return '#00F0FF';
+  };
+
+  const computeVisualRadius = (type: NodeType, arenaWidth: number): number => {
+    const cellW = Math.max(40, arenaWidth / 6);
+    switch (type) {
+      case 'CYAN':
+        return Math.min(11, cellW * 0.19);
+      case 'GOLD':
+        return Math.min(11.6, cellW * 0.2);
+      case 'MAGENTA_PULSE':
+        return Math.min(12, cellW * 0.205);
+      case 'RED_HAZARD':
+        return Math.min(11.6, cellW * 0.2);
+    }
+  };
+
+  const computeHitRadius = (type: NodeType, visualRadius: number): number => {
+    if (type === 'RED_HAZARD') return visualRadius;
+    return Math.max(22, visualRadius * 1.65);
+  };
+
+  const isNodeCapturedByPolygon = (center: Vec2, hitRadius: number, polygon: Vec2[]): boolean => {
+    if (isPointInPolygon(center, polygon)) return true;
+    const probe = hitRadius * 0.6;
+    return (
+      isPointInPolygon({ x: center.x + probe, y: center.y }, polygon) ||
+      isPointInPolygon({ x: center.x - probe, y: center.y }, polygon) ||
+      isPointInPolygon({ x: center.x, y: center.y + probe }, polygon) ||
+      isPointInPolygon({ x: center.x, y: center.y - probe }, polygon)
+    );
   };
 
   const spawnStandardOrBonus = (s: typeof simRef.current) => {
-    const mx = 42;
+    const mx = 28;
     const top = 74;
-    const bot = 46;
+    const bot = 34;
     const x = mx + Math.random() * Math.max(40, s.width - mx * 2);
     const y = top + Math.random() * Math.max(40, s.height - top - bot);
     const r = Math.random();
@@ -201,12 +352,14 @@ export const LoopSmithCanvas: React.FC = () => {
             : 'CYAN';
     const speed = 28 + Math.random() * 38;
     const a = Math.random() * Math.PI * 2;
+    const vr = computeVisualRadius(type, s.width);
     s.nodes.push({
       id: s.nextId++,
       pos: { x, y },
       vel: { x: Math.cos(a) * speed, y: Math.sin(a) * speed },
       type,
-      radius: type === 'CYAN' ? 12 : type === 'GOLD' ? 14 : 15,
+      radius: vr,
+      hitRadius: computeHitRadius(type, vr),
       phase: Math.random() * 6.28,
       rotation: 0,
       spawnGrace: 0.65,
@@ -214,19 +367,21 @@ export const LoopSmithCanvas: React.FC = () => {
   };
 
   const spawnHazard = (s: typeof simRef.current) => {
-    const mx = 46;
-    const top = 78;
-    const bot = 48;
+    const mx = 30;
+    const top = 76;
+    const bot = 36;
     const x = mx + Math.random() * Math.max(40, s.width - mx * 2);
     const y = top + Math.random() * Math.max(40, s.height - top - bot);
     const speed = 72 + Math.random() * 48;
     const a = Math.random() * Math.PI * 2;
+    const vr = computeVisualRadius('RED_HAZARD', s.width);
     s.nodes.push({
       id: s.nextId++,
       pos: { x, y },
       vel: { x: Math.cos(a) * speed, y: Math.sin(a) * speed },
       type: 'RED_HAZARD',
-      radius: 14,
+      radius: vr,
+      hitRadius: computeHitRadius('RED_HAZARD', vr),
       phase: Math.random() * 6.28,
       rotation: 0,
       spawnGrace: 0.65,
@@ -255,7 +410,9 @@ export const LoopSmithCanvas: React.FC = () => {
     for (const n of s.nodes) {
       if (n.type === 'RED_HAZARD') {
         n.type = 'GOLD';
-        spawnBurst(s, n.pos.x, n.pos.y, '#FACC15', 14);
+        n.radius = computeVisualRadius('GOLD', s.width);
+        n.hitRadius = computeHitRadius('GOLD', n.radius);
+        spawnBurst(s, n.pos.x, n.pos.y, '#FFB800', 14);
       }
     }
     s.callouts.push({
@@ -263,30 +420,19 @@ export const LoopSmithCanvas: React.FC = () => {
       x: s.width * 0.5,
       y: s.height * 0.34,
       vy: -30,
-      color: '#FACC15',
+      color: '#FFB800',
       life: 1.35,
       maxLife: 1.35,
       scale: 1.35,
     });
   };
 
-  const startNewRun = useCallback(() => {
+  const initHomeShowcase = useCallback(() => {
     const s = simRef.current;
-    s.state = 'PLAYING';
-    s.gameOverReason = '';
-    s.score = 0;
-    s.runCoins = 0;
-    s.combo = 1;
-    s.comboTimer = 0;
-    s.overload = 0;
-    s.fever = 0;
-    s.feverTime = 0;
-    s.waveNumber = 1;
-    s.waveType = 'ESCALATING_HAZARDS';
-    s.cycleElapsed = 0;
-    s.waveRemaining = 45;
-    s.hitStop = 0;
-    s.shakeAmp = 0;
+    s.state = 'HOME';
+    s.tutorialActive = false;
+    s.tutorialAlpha = 0;
+    s.isDrawing = false;
     s.lasso = [];
     s.nodes = [];
     s.particles = [];
@@ -295,13 +441,114 @@ export const LoopSmithCanvas: React.FC = () => {
     s.zaps = [];
     s.callouts = [];
     s.grazedIds.clear();
-    s.isDrawing = false;
-    s.runCount += 1;
-    localStorage.setItem(KEY_RUNS, String(s.runCount));
-    for (let i = 0; i < 6; i++) spawnStandardOrBonus(s);
-    for (let i = 0; i < 2; i++) spawnHazard(s);
+    s.overload = 0;
+    s.fever = 0;
+    s.feverTime = 0;
+    s.combo = 1;
+    for (let i = 0; i < 7; i++) spawnStandardOrBonus(s);
+    for (let i = 0; i < 3; i++) spawnHazard(s);
     syncHud();
   }, [syncHud]);
+
+  const startNewRun = useCallback(
+    (forceTutorial = false) => {
+      const s = simRef.current;
+      s.state = 'PLAYING';
+      setShopOpen(false);
+      s.gameOverReason = '';
+      s.score = 0;
+      s.runCoins = 0;
+      s.combo = 1;
+      s.comboTimer = 0;
+      s.shieldCharges = s.upgrades.shield_matrix > 0 ? 1 : 0;
+      s.overload = 0;
+      s.fever = 0;
+      s.feverTime = 0;
+      s.waveNumber = 1;
+      s.waveType = 'ESCALATING_HAZARDS';
+      s.cycleElapsed = 0;
+      s.waveRemaining = 45;
+      s.hitStop = 0;
+      s.shakeAmp = 0;
+      s.lasso = [];
+      s.nodes = [];
+      s.particles = [];
+      s.flashes = [];
+      s.shockwaves = [];
+      s.zaps = [];
+      s.callouts = [];
+      s.grazedIds.clear();
+      s.isDrawing = false;
+      s.runCount += 1;
+      localStorage.setItem(KEY_RUNS, String(s.runCount));
+
+      const shouldTutorial = forceTutorial || !s.hasSeenTutorial;
+      s.tutorialActive = shouldTutorial;
+      s.tutorialAlpha = shouldTutorial ? 1 : 0;
+
+      if (shouldTutorial) {
+        const cx = s.width * 0.5;
+        const cy = s.height * 0.54;
+        const cellW = s.width / 6;
+        s.tutorialCenter = { x: cx, y: cy };
+        s.tutorialRadius = Math.max(70, cellW * 1.35);
+        const cyanR = computeVisualRadius('CYAN', s.width);
+        const goldR = computeVisualRadius('GOLD', s.width);
+        const hazardR = computeVisualRadius('RED_HAZARD', s.width);
+
+        s.nodes.push({
+          id: s.nextId++,
+          pos: { x: cx - cellW * 0.52, y: cy - cellW * 0.14 },
+          vel: { x: 10, y: 6 },
+          type: 'CYAN',
+          radius: cyanR,
+          hitRadius: computeHitRadius('CYAN', cyanR),
+          phase: 0.2,
+          rotation: 0,
+          spawnGrace: 0,
+        });
+        s.nodes.push({
+          id: s.nextId++,
+          pos: { x: cx + cellW * 0.52, y: cy + cellW * 0.14 },
+          vel: { x: -10, y: -6 },
+          type: 'GOLD',
+          radius: goldR,
+          hitRadius: computeHitRadius('GOLD', goldR),
+          phase: 1.8,
+          rotation: 0,
+          spawnGrace: 0,
+        });
+        for (let i = 0; i < 4; i++) spawnStandardOrBonus(s);
+        s.nodes.push({
+          id: s.nextId++,
+          pos: { x: Math.max(36, cx - cellW * 1.9), y: Math.max(92, cy - cellW * 2.1) },
+          vel: { x: 76, y: 54 },
+          type: 'RED_HAZARD',
+          radius: hazardR,
+          hitRadius: computeHitRadius('RED_HAZARD', hazardR),
+          phase: 0.5,
+          rotation: 0,
+          spawnGrace: 0,
+        });
+        s.nodes.push({
+          id: s.nextId++,
+          pos: { x: Math.min(s.width - 36, cx + cellW * 1.9), y: Math.min(s.height - 60, cy + cellW * 2.1) },
+          vel: { x: -72, y: -58 },
+          type: 'RED_HAZARD',
+          radius: hazardR,
+          hitRadius: computeHitRadius('RED_HAZARD', hazardR),
+          phase: 2.4,
+          rotation: 0,
+          spawnGrace: 0,
+        });
+      } else {
+        for (let i = 0; i < 6; i++) spawnStandardOrBonus(s);
+        for (let i = 0; i < 2; i++) spawnHazard(s);
+      }
+      syncHud();
+    },
+    [syncHud]
+  );
 
   const triggerGameOver = useCallback(
     (s: typeof simRef.current, reason: string) => {
@@ -323,8 +570,8 @@ export const LoopSmithCanvas: React.FC = () => {
   );
 
   useEffect(() => {
-    startNewRun();
-  }, [startNewRun]);
+    initHomeShowcase();
+  }, [initHomeShowcase]);
 
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -341,23 +588,69 @@ export const LoopSmithCanvas: React.FC = () => {
       if (!parent) return;
       const rect = parent.getBoundingClientRect();
       const dpr = Math.min(window.devicePixelRatio || 1, 2);
-      const w = Math.max(320, Math.floor(rect.width));
-      const h = Math.max(420, Math.floor(rect.height));
+      const w = Math.max(300, Math.floor(rect.width));
+      const h = Math.max(480, Math.floor(rect.height));
       canvas.width = w * dpr;
       canvas.height = h * dpr;
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
       simRef.current.width = w;
       simRef.current.height = h;
+      for (const n of simRef.current.nodes) {
+        const vr = computeVisualRadius(n.type, w);
+        n.radius = vr;
+        n.hitRadius = computeHitRadius(n.type, vr);
+      }
     };
 
     handleResize();
     window.addEventListener('resize', handleResize);
 
+    const addFever = (s: typeof simRef.current, baseDelta: number) => {
+      if (s.feverTime > 0) return;
+      const feverMult = 1 + s.upgrades.fever_magnet * 0.12;
+      const vipMult = s.isVip ? 2 : 1;
+      s.fever = Math.min(1, s.fever + baseDelta * feverMult * vipMult);
+      if (s.fever >= 1) {
+        s.feverTime = 8;
+        convertHazardsToGold(s, 'FEVER MODE · 8s');
+        webSoundEngine.playFeverFanfare();
+      }
+    };
+
     const checkSegment = (s: typeof simRef.current, a: Vec2, b: Vec2): boolean => {
       for (const n of s.nodes) {
         if (n.type !== 'RED_HAZARD' || n.spawnGrace > 0) continue;
         const dSq = pointToSegmentDistanceSq(n.pos, a, b);
-        if (dSq <= (n.radius + 3.5) ** 2) {
+        if (dSq <= (n.radius + 2.5) ** 2) {
+          if (s.shieldCharges > 0) {
+            s.shieldCharges -= 1;
+            n.type = 'GOLD';
+            n.radius = computeVisualRadius('GOLD', s.width);
+            n.hitRadius = computeHitRadius('GOLD', n.radius);
+            s.shockwaves.push({
+              x: n.pos.x,
+              y: n.pos.y,
+              radius: 8,
+              maxRadius: 110,
+              color: '#00F0FF',
+              life: 0.35,
+              maxLife: 0.35,
+            });
+            spawnBurst(s, n.pos.x, n.pos.y, '#00F0FF', 22);
+            s.callouts.push({
+              text: 'SHIELD DEFLECT!',
+              x: n.pos.x,
+              y: n.pos.y - 18,
+              vy: -42,
+              color: '#00F0FF',
+              life: 1.0,
+              maxLife: 1.0,
+              scale: 1.15,
+            });
+            webSoundEngine.playPopChime(s.combo, 2, true);
+            syncHud();
+            return false;
+          }
           spawnBurst(s, n.pos.x, n.pos.y, '#FF3B5C', 28);
           triggerGameOver(s, 'HAZARD COLLISION');
           return true;
@@ -365,20 +658,13 @@ export const LoopSmithCanvas: React.FC = () => {
         if (dSq <= (n.radius + 18) ** 2 && !s.grazedIds.has(n.id)) {
           s.grazedIds.add(n.id);
           s.score += 75 * s.combo;
-          if (s.feverTime <= 0) {
-            s.fever = Math.min(1, s.fever + 0.06);
-            if (s.fever >= 1) {
-              s.feverTime = 8;
-              convertHazardsToGold(s, 'FEVER MODE · 8s');
-              webSoundEngine.playFeverFanfare();
-            }
-          }
+          addFever(s, 0.06);
           s.callouts.push({
             text: '+2x GRAZE',
             x: n.pos.x,
             y: n.pos.y - 16,
             vy: -48,
-            color: '#FACC15',
+            color: '#FFB800',
             life: 0.85,
             maxLife: 0.85,
             scale: 1.05,
@@ -389,11 +675,42 @@ export const LoopSmithCanvas: React.FC = () => {
       return false;
     };
 
+    const stepNodes = (s: typeof simRef.current, dt: number, speedScale: number, freezeHazards: boolean) => {
+      const mx = 14;
+      const top = 68;
+      const bot = 24;
+      for (const n of s.nodes) {
+        if (n.spawnGrace > 0) n.spawnGrace = Math.max(0, n.spawnGrace - dt);
+        if (freezeHazards && n.type === 'RED_HAZARD') continue;
+        n.pos.x += n.vel.x * dt * speedScale;
+        n.pos.y += n.vel.y * dt * speedScale;
+        n.rotation = (n.rotation + 75 * dt) % 360;
+        if (n.pos.x < mx + n.radius) {
+          n.pos.x = mx + n.radius;
+          n.vel.x = Math.abs(n.vel.x);
+        } else if (n.pos.x > s.width - mx - n.radius) {
+          n.pos.x = s.width - mx - n.radius;
+          n.vel.x = -Math.abs(n.vel.x);
+        }
+        if (n.pos.y < top + n.radius) {
+          n.pos.y = top + n.radius;
+          n.vel.y = Math.abs(n.vel.y);
+        } else if (n.pos.y > s.height - bot - n.radius) {
+          n.pos.y = s.height - bot - n.radius;
+          n.vel.y = -Math.abs(n.vel.y);
+        }
+      }
+    };
+
     const step = (now: number) => {
       const dt = Math.min(0.05, Math.max(0.001, (now - lastTime) / 1000));
       lastTime = now;
       const s = simRef.current;
       s.timeSec += dt;
+
+      if (!s.tutorialActive && s.tutorialAlpha > 0) {
+        s.tutorialAlpha = Math.max(0, s.tutorialAlpha - dt * 3);
+      }
 
       if (s.shakeAmp > 0.1) s.shakeAmp *= Math.max(0, 1 - dt * 15);
       else s.shakeAmp = 0;
@@ -427,123 +744,121 @@ export const LoopSmithCanvas: React.FC = () => {
         if (s.flashes[i].life <= 0) s.flashes.splice(i, 1);
       }
 
-      if (s.state === 'PLAYING') {
-        if (s.hitStop > 0) {
-          s.hitStop = Math.max(0, s.hitStop - dt);
-        } else {
-          if (s.combo > 1) {
-            s.comboTimer -= dt;
-            if (s.comboTimer <= 0) {
-              s.combo = 1;
-              s.comboTimer = 0;
-            }
-          }
-          if (s.feverTime > 0) {
-            s.feverTime = Math.max(0, s.feverTime - dt);
-            s.fever = s.feverTime / 8;
-          }
-
-          s.cycleElapsed += dt;
-          if (s.cycleElapsed >= 60) {
-            s.cycleElapsed -= 60;
-            s.waveNumber += 1;
-          }
-          const prevWave = s.waveType;
-          if (s.cycleElapsed < 45) {
-            s.waveType = 'ESCALATING_HAZARDS';
-            s.waveRemaining = 45 - s.cycleElapsed;
+      if (!s.shopOpen) {
+        if (s.state === 'HOME') {
+          stepNodes(s, dt, 0.65, false);
+        } else if (s.state === 'PLAYING') {
+          if (s.hitStop > 0) {
+            s.hitStop = Math.max(0, s.hitStop - dt);
           } else {
-            s.waveType = 'GOLD_RUSH';
-            s.waveRemaining = 60 - s.cycleElapsed;
-          }
-          if (prevWave !== s.waveType && s.waveType === 'GOLD_RUSH') {
-            convertHazardsToGold(s, 'GOLD RUSH · 15s');
-          }
-
-          const nonHazard = s.nodes.filter((n) => n.type !== 'RED_HAZARD').length;
-          const hazards = s.nodes.length - nonHazard;
-
-          s.nodeTimer -= dt;
-          if (s.nodeTimer <= 0 && nonHazard < 16) {
-            spawnStandardOrBonus(s);
-            s.nodeTimer = s.waveType === 'GOLD_RUSH' ? 0.34 : Math.max(0.45, 0.95 - s.waveNumber * 0.05);
-          }
-
-          if (s.waveType === 'ESCALATING_HAZARDS' && s.feverTime <= 0) {
-            const cap = Math.min(9, 2 + s.waveNumber + Math.floor(s.cycleElapsed / 14));
-            s.hazardTimer -= dt;
-            if (s.hazardTimer <= 0 && hazards < cap) {
-              spawnHazard(s);
-              s.hazardTimer = Math.max(1.1, 3.0 - s.waveNumber * 0.18);
-            }
-          }
-
-          if (nonHazard > 7) {
-            s.overload = Math.min(1, s.overload + (0.014 + (nonHazard - 7) * 0.011) * dt);
-          } else {
-            s.overload = Math.max(0, s.overload - 0.025 * dt);
-          }
-
-          if (s.overload >= 1) {
-            triggerGameOver(s, 'ARENA OVERLOAD');
-          } else {
-            const mx = 26;
-            const top = 60;
-            const bot = 28;
-            const speedScale = s.waveType === 'GOLD_RUSH' ? 1.15 : 1 + (s.waveNumber - 1) * 0.08;
-            for (const n of s.nodes) {
-              if (n.spawnGrace > 0) n.spawnGrace = Math.max(0, n.spawnGrace - dt);
-              n.pos.x += n.vel.x * dt * speedScale;
-              n.pos.y += n.vel.y * dt * speedScale;
-              n.rotation = (n.rotation + 75 * dt) % 360;
-              if (n.pos.x < mx + n.radius) {
-                n.pos.x = mx + n.radius;
-                n.vel.x = Math.abs(n.vel.x);
-              } else if (n.pos.x > s.width - mx - n.radius) {
-                n.pos.x = s.width - mx - n.radius;
-                n.vel.x = -Math.abs(n.vel.x);
+            if (!s.tutorialActive) {
+              if (s.combo > 1) {
+                s.comboTimer -= dt;
+                if (s.comboTimer <= 0) {
+                  s.combo = 1;
+                  s.comboTimer = 0;
+                }
               }
-              if (n.pos.y < top + n.radius) {
-                n.pos.y = top + n.radius;
-                n.vel.y = Math.abs(n.vel.y);
-              } else if (n.pos.y > s.height - bot - n.radius) {
-                n.pos.y = s.height - bot - n.radius;
-                n.vel.y = -Math.abs(n.vel.y);
+              if (s.feverTime > 0) {
+                s.feverTime = Math.max(0, s.feverTime - dt);
+                s.fever = s.feverTime / 8;
+              }
+
+              s.cycleElapsed += dt;
+              if (s.cycleElapsed >= 60) {
+                s.cycleElapsed -= 60;
+                s.waveNumber += 1;
+              }
+              const prevWave = s.waveType;
+              if (s.cycleElapsed < 45) {
+                s.waveType = 'ESCALATING_HAZARDS';
+                s.waveRemaining = 45 - s.cycleElapsed;
+              } else {
+                s.waveType = 'GOLD_RUSH';
+                s.waveRemaining = 60 - s.cycleElapsed;
+              }
+              if (prevWave !== s.waveType && s.waveType === 'GOLD_RUSH') {
+                convertHazardsToGold(s, 'GOLD RUSH · 15s');
+              }
+
+              const nonHazard = s.nodes.filter((n) => n.type !== 'RED_HAZARD').length;
+              const hazards = s.nodes.length - nonHazard;
+
+              s.nodeTimer -= dt;
+              if (s.nodeTimer <= 0 && nonHazard < 16) {
+                spawnStandardOrBonus(s);
+                s.nodeTimer = s.waveType === 'GOLD_RUSH' ? 0.34 : Math.max(0.45, 0.95 - s.waveNumber * 0.05);
+              }
+
+              if (s.waveType === 'ESCALATING_HAZARDS' && s.feverTime <= 0) {
+                const cap = Math.min(9, 2 + s.waveNumber + Math.floor(s.cycleElapsed / 14));
+                s.hazardTimer -= dt;
+                if (s.hazardTimer <= 0 && hazards < cap) {
+                  spawnHazard(s);
+                  s.hazardTimer = Math.max(1.1, 3.0 - s.waveNumber * 0.18);
+                }
+              }
+
+              if (nonHazard > 7) {
+                const shieldReduction = Math.max(0.55, 1 - s.upgrades.shield_matrix * 0.08);
+                s.overload = Math.min(
+                  1,
+                  s.overload + (0.014 + (nonHazard - 7) * 0.011) * shieldReduction * dt
+                );
+              } else {
+                s.overload = Math.max(0, s.overload - 0.025 * dt);
               }
             }
 
-            if (s.isDrawing && s.lasso.length >= 2) {
-              checkSegment(s, s.lasso[s.lasso.length - 2], s.lasso[s.lasso.length - 1]);
+            if (s.overload >= 1) {
+              triggerGameOver(s, 'ARENA OVERLOAD');
+            } else {
+              const speedScale = s.tutorialActive
+                ? 0.35
+                : s.waveType === 'GOLD_RUSH'
+                  ? 1.15
+                  : 1 + (s.waveNumber - 1) * 0.08;
+              stepNodes(s, dt, speedScale, s.tutorialActive);
+
+              if (s.isDrawing && s.lasso.length >= 2) {
+                checkSegment(s, s.lasso[s.lasso.length - 2], s.lasso[s.lasso.length - 1]);
+              }
             }
           }
         }
       }
 
-      // Render #070913 arena
+      // Render #090C14 obsidian grid arena
       const sx = s.shakeAmp > 0 ? (Math.random() * 2 - 1) * s.shakeAmp : 0;
       const sy = s.shakeAmp > 0 ? (Math.random() * 2 - 1) * s.shakeAmp : 0;
 
-      ctx.fillStyle = '#070913';
+      ctx.fillStyle = '#090C14';
       ctx.fillRect(0, 0, s.width, s.height);
 
       ctx.save();
       ctx.translate(sx, sy);
 
-      const spacing = 48;
-      const dx = (s.timeSec * 10) % spacing;
-      const dy = (s.timeSec * 6) % spacing;
-      ctx.strokeStyle = 'rgba(56, 189, 248, 0.11)';
+      const colStep = s.width / 6;
+      const rowStep = s.height / 11;
+      const dx = (s.timeSec * 8) % colStep;
+      const dy = (s.timeSec * 5) % rowStep;
+      ctx.strokeStyle = 'rgba(0, 240, 255, 0.10)';
       ctx.lineWidth = 1;
       ctx.beginPath();
-      for (let x = -spacing + dx; x < s.width + spacing; x += spacing) {
+      for (let x = -colStep + dx; x < s.width + colStep; x += colStep) {
         ctx.moveTo(x, 0);
         ctx.lineTo(x, s.height);
       }
-      for (let y = -spacing + dy; y < s.height + spacing; y += spacing) {
+      for (let y = -rowStep + dy; y < s.height + rowStep; y += rowStep) {
         ctx.moveTo(0, y);
         ctx.lineTo(s.width, y);
       }
       ctx.stroke();
+
+      // Subtle 1px full-bleed outer border frame
+      ctx.strokeStyle = 'rgba(0, 240, 255, 0.22)';
+      ctx.lineWidth = 1;
+      ctx.strokeRect(0.5, 0.5, s.width - 1, s.height - 1);
 
       for (const f of s.flashes) {
         const p = Math.max(0, f.life / f.maxLife);
@@ -590,20 +905,20 @@ export const LoopSmithCanvas: React.FC = () => {
 
       for (const n of s.nodes) {
         const c = nodeColor(n.type);
-        const pulse = 1 + 0.1 * Math.sin(s.timeSec * 5.2 + n.phase);
+        const pulse = 1 + 0.08 * Math.sin(s.timeSec * 5.2 + n.phase);
         const r = n.radius * pulse;
 
         ctx.save();
-        ctx.globalAlpha = n.spawnGrace > 0 ? 0.14 : 0.2;
+        ctx.globalAlpha = n.spawnGrace > 0 ? 0.08 : 0.13;
         ctx.fillStyle = c;
         ctx.beginPath();
-        ctx.arc(n.pos.x, n.pos.y, r * 1.65, 0, Math.PI * 2);
+        ctx.arc(n.pos.x, n.pos.y, r * 1.45, 0, Math.PI * 2);
         ctx.fill();
 
-        if (n.type === 'RED_HAZARD' && s.lasso.length > 0 && n.spawnGrace <= 0) {
+        if (n.type === 'RED_HAZARD' && s.state === 'PLAYING' && s.lasso.length > 0 && n.spawnGrace <= 0) {
           ctx.setLineDash([5, 5]);
-          ctx.strokeStyle = 'rgba(250, 204, 21, 0.38)';
-          ctx.lineWidth = 1.2;
+          ctx.strokeStyle = 'rgba(255, 184, 0, 0.34)';
+          ctx.lineWidth = 1.1;
           ctx.beginPath();
           ctx.arc(n.pos.x, n.pos.y, n.radius + 18, 0, Math.PI * 2);
           ctx.stroke();
@@ -614,7 +929,7 @@ export const LoopSmithCanvas: React.FC = () => {
         ctx.rotate((n.rotation * Math.PI) / 180);
         ctx.globalAlpha = n.spawnGrace > 0 ? 0.5 : 1;
         ctx.strokeStyle = c;
-        ctx.lineWidth = 2.4;
+        ctx.lineWidth = 2;
 
         ctx.beginPath();
         if (n.type === 'MAGENTA_PULSE') {
@@ -622,12 +937,14 @@ export const LoopSmithCanvas: React.FC = () => {
           ctx.stroke();
           ctx.fillStyle = c;
           ctx.beginPath();
-          ctx.arc(0, 0, r * 0.48, 0, Math.PI * 2);
+          ctx.arc(0, 0, r * 0.44, 0, Math.PI * 2);
           ctx.fill();
         } else if (n.type === 'GOLD' || n.type === 'RED_HAZARD') {
           const pts = n.type === 'RED_HAZARD' ? 8 : 6;
+          const outerScale = n.type === 'RED_HAZARD' ? 1.12 : 1.08;
+          const innerScale = n.type === 'RED_HAZARD' ? 0.52 : 0.50;
           for (let i = 0; i < pts * 2; i++) {
-            const rad = i % 2 === 0 ? r * 1.15 : r * 0.55;
+            const rad = i % 2 === 0 ? r * outerScale : r * innerScale;
             const a = (Math.PI * i) / pts - Math.PI / 2;
             const px = Math.cos(a) * rad;
             const py = Math.sin(a) * rad;
@@ -654,15 +971,83 @@ export const LoopSmithCanvas: React.FC = () => {
         ctx.restore();
       }
 
+      // Conditional Ghost-Loop Tutorial rendering
+      if (s.state === 'PLAYING' && s.tutorialAlpha > 0.01) {
+        const { x: cx, y: cy } = s.tutorialCenter;
+        const rx = s.tutorialRadius;
+        const ry = s.tutorialRadius * 0.72;
+        ctx.save();
+        ctx.globalAlpha = s.tutorialAlpha;
+        ctx.setLineDash([10, 9]);
+        ctx.lineDashOffset = -s.timeSec * 36;
+        ctx.strokeStyle = 'rgba(0, 240, 255, 0.25)';
+        ctx.lineWidth = 8;
+        ctx.beginPath();
+        ctx.ellipse(cx, cy, rx, ry, 0, 0, Math.PI * 2);
+        ctx.stroke();
+
+        ctx.strokeStyle = '#00F0FF';
+        ctx.lineWidth = 2.6;
+        ctx.beginPath();
+        ctx.ellipse(cx, cy, rx, ry, 0, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.setLineDash([]);
+
+        const ang = s.timeSec * 2.1;
+        const gx = cx + Math.cos(ang) * rx;
+        const gy = cy + Math.sin(ang) * ry;
+        ctx.fillStyle = 'rgba(0, 240, 255, 0.28)';
+        ctx.beginPath();
+        ctx.arc(gx, gy, 15, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = '#FFFFFF';
+        ctx.beginPath();
+        ctx.arc(gx, gy, 5.5, 0, Math.PI * 2);
+        ctx.fill();
+
+        const pw = Math.min(s.width - 32, 372);
+        const ph = 52;
+        const py = Math.max(24, cy - ry - 76);
+        ctx.fillStyle = 'rgba(17, 22, 37, 0.9)';
+        ctx.strokeStyle = '#00F0FF';
+        ctx.lineWidth = 1.4;
+        ctx.beginPath();
+        ctx.roundRect(cx - pw / 2, py, pw, ph, 14);
+        ctx.fill();
+        ctx.stroke();
+
+        ctx.fillStyle = '#FFFFFF';
+        ctx.font = '700 12px "Plus Jakarta Sans", sans-serif';
+        ctx.textAlign = 'center';
+        ctx.fillText('DRAG A LOOP AROUND NODES — AVOID RED SPIKES', cx, py + 23);
+        ctx.fillStyle = '#00F0FF';
+        ctx.font = '700 10px "JetBrains Mono", monospace';
+        ctx.fillText('RED SPIKES FROZEN · CLICK OR DRAG TO BEGIN', cx, py + 41);
+        ctx.restore();
+      }
+
       if (s.lasso.length >= 2) {
         const trailColor = comboTrailColor(s);
+        const skinDef = SKIN_OPTIONS.find((item) => item.id === s.equippedSkin);
+        const goldStarActive = s.isVip || s.equippedSkin === 'solar_flare_gold';
         ctx.save();
         ctx.lineCap = 'round';
         ctx.lineJoin = 'round';
         ctx.beginPath();
         s.lasso.forEach((p, i) => (i === 0 ? ctx.moveTo(p.x, p.y) : ctx.lineTo(p.x, p.y)));
 
-        ctx.strokeStyle = trailColor;
+        if ((skinDef && s.equippedSkin !== 'cyber_cyan') || goldStarActive) {
+          const grad = ctx.createLinearGradient(0, 0, s.width, s.height);
+          const c1 = skinDef && s.equippedSkin !== 'cyber_cyan' ? skinDef.primary : '#FFB800';
+          const c2 = skinDef && s.equippedSkin !== 'cyber_cyan' ? skinDef.secondary : '#FF6B00';
+          grad.addColorStop(0, c1);
+          grad.addColorStop(0.5, c2);
+          grad.addColorStop(1, c1);
+          ctx.strokeStyle = grad;
+        } else {
+          ctx.strokeStyle = trailColor;
+        }
+
         ctx.globalAlpha = 0.25;
         ctx.lineWidth = 16;
         ctx.stroke();
@@ -675,6 +1060,27 @@ export const LoopSmithCanvas: React.FC = () => {
         ctx.globalAlpha = 1;
         ctx.lineWidth = 2.5;
         ctx.stroke();
+
+        if (goldStarActive) {
+          ctx.fillStyle = '#FFB800';
+          for (let i = 2; i < s.lasso.length; i += 5) {
+            const pt = s.lasso[i];
+            const starR = 4.2 + 1.3 * Math.sin(s.timeSec * 8 + i);
+            ctx.save();
+            ctx.translate(pt.x, pt.y);
+            ctx.rotate(s.timeSec * 1.1 + i * 0.4);
+            ctx.beginPath();
+            for (let k = 0; k < 8; k++) {
+              const rad = k % 2 === 0 ? starR : starR * 0.36;
+              const a = (Math.PI * k) / 4;
+              if (k === 0) ctx.moveTo(Math.cos(a) * rad, Math.sin(a) * rad);
+              else ctx.lineTo(Math.cos(a) * rad, Math.sin(a) * rad);
+            }
+            ctx.closePath();
+            ctx.fill();
+            ctx.restore();
+          }
+        }
 
         if (s.lasso.length >= 8) {
           const st = s.lasso[0];
@@ -711,24 +1117,40 @@ export const LoopSmithCanvas: React.FC = () => {
 
       ctx.restore();
 
-      // Overload Perimeter Border Gauge
-      const pad = 6;
-      const rw = s.width - pad * 2;
-      const rh = s.height - pad * 2;
-      ctx.save();
-      ctx.strokeStyle = 'rgba(148, 163, 184, 0.16)';
-      ctx.lineWidth = 4;
-      ctx.strokeRect(pad, pad, rw, rh);
+      // Bottom-left vertical cyan energy/progress bar
+      if (s.state !== 'HOME') {
+        const barW = 5.5;
+        const barH = Math.min(s.height * 0.21, 128);
+        const left = 10;
+        const bottom = s.height - 16;
+        const top = bottom - barH;
+        const rad = barW * 0.5;
+        const energy = Math.max(0, Math.min(1, s.overload));
 
-      if (s.overload > 0.005) {
-        const perim = 2 * (rw + rh);
-        const gaugeLen = perim * Math.min(1, s.overload);
-        ctx.strokeStyle = s.overload >= 0.78 ? '#FF3B5C' : s.overload >= 0.5 ? '#FB923C' : '#38BDF8';
-        ctx.lineWidth = 5;
-        ctx.setLineDash([gaugeLen, perim]);
-        ctx.strokeRect(pad, pad, rw, rh);
+        ctx.save();
+        ctx.fillStyle = 'rgba(17, 22, 37, 0.6)';
+        ctx.strokeStyle = 'rgba(0, 240, 255, 0.30)';
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        ctx.roundRect(left, top, barW, barH, rad);
+        ctx.fill();
+        ctx.stroke();
+
+        if (energy > 0.005) {
+          const fillH = Math.max(barW, barH * energy);
+          const fillTop = bottom - fillH;
+          ctx.fillStyle = 'rgba(0, 240, 255, 0.16)';
+          ctx.beginPath();
+          ctx.roundRect(left - 1.5, fillTop - 1, barW + 3, fillH + 2, rad + 1.5);
+          ctx.fill();
+
+          ctx.fillStyle = '#00F0FF';
+          ctx.beginPath();
+          ctx.roundRect(left, fillTop, barW, fillH, rad);
+          ctx.fill();
+        }
+        ctx.restore();
       }
-      ctx.restore();
 
       hudAccum += dt;
       if (hudAccum >= 0.08) {
@@ -755,7 +1177,7 @@ export const LoopSmithCanvas: React.FC = () => {
     const initial: GameNode[] = [];
     for (let i = s.nodes.length - 1; i >= 0; i--) {
       const n = s.nodes[i];
-      if (n.type !== 'RED_HAZARD' && isPointInPolygon(n.pos, polygon)) {
+      if (n.type !== 'RED_HAZARD' && isNodeCapturedByPolygon(n.pos, n.hitRadius, polygon)) {
         initial.push(n);
         s.nodes.splice(i, 1);
       }
@@ -772,7 +1194,8 @@ export const LoopSmithCanvas: React.FC = () => {
     const popped: GameNode[] = [...initial];
     const queue: GameNode[] = initial.filter((n) => n.type === 'MAGENTA_PULSE');
     let hadChain = false;
-    const zapSq = 155 * 155;
+    const zapRadius = 155 + s.upgrades.fever_magnet * 12;
+    const zapSq = zapRadius * zapRadius;
 
     while (queue.length > 0) {
       const src = queue.shift()!;
@@ -780,7 +1203,7 @@ export const LoopSmithCanvas: React.FC = () => {
         x: src.pos.x,
         y: src.pos.y,
         radius: 10,
-        maxRadius: 155,
+        maxRadius: zapRadius,
         color: '#E879F9',
         life: 0.36,
         maxLife: 0.36,
@@ -810,7 +1233,7 @@ export const LoopSmithCanvas: React.FC = () => {
     }
 
     s.combo = Math.min(30, s.combo + popped.length);
-    s.comboTimer = 4.0;
+    s.comboTimer = 4.0 + s.upgrades.combo_multiplier * 0.5;
     const fMult = s.feverTime > 0 ? 2 : 1;
     let pts = 0;
     let coins = 0;
@@ -819,17 +1242,21 @@ export const LoopSmithCanvas: React.FC = () => {
       coins += n.type === 'GOLD' ? 4 : n.type === 'MAGENTA_PULSE' ? 2 : 1;
       spawnBurst(s, n.pos.x, n.pos.y, nodeColor(n.type), 16);
     }
-    const gain = pts * s.combo * fMult;
+    const comboScoreMult = 1 + s.upgrades.combo_multiplier * 0.1;
+    const gain = Math.round(pts * s.combo * fMult * comboScoreMult);
+    const coinMult = (1 + s.upgrades.coin_surge * 0.15) * (s.isVip ? 1.25 : 1);
+    const coinGain = Math.max(1, Math.round(coins * fMult * coinMult));
     s.score += gain;
-    s.runCoins += coins * fMult;
-    s.totalCoins += coins * fMult;
+    s.runCoins += coinGain;
+    s.totalCoins += coinGain;
     if (s.score > s.highScore) s.highScore = s.score;
     localStorage.setItem(KEY_HIGH, String(s.highScore));
     localStorage.setItem(KEY_COINS, String(s.totalCoins));
 
     s.overload = Math.max(0, s.overload - (0.14 + popped.length * 0.055));
     if (s.feverTime <= 0) {
-      s.fever = Math.min(1, s.fever + (0.08 + popped.length * 0.055));
+      const feverGain = (0.08 + popped.length * 0.055) * (1 + s.upgrades.fever_magnet * 0.12) * (s.isVip ? 2 : 1);
+      s.fever = Math.min(1, s.fever + feverGain);
       if (s.fever >= 1) {
         s.feverTime = 8;
         convertHazardsToGold(s, 'FEVER MODE · 8s');
@@ -847,7 +1274,7 @@ export const LoopSmithCanvas: React.FC = () => {
     const trailC = comboTrailColor(s);
     s.flashes.push({
       vertices: polygon,
-      fill: `${trailC}44`,
+      fill: 'rgba(0, 240, 255, 0.22)',
       stroke: '#FFFFFF',
       life: 0.42,
       maxLife: 0.42,
@@ -859,7 +1286,7 @@ export const LoopSmithCanvas: React.FC = () => {
       x: cx,
       y: cy,
       vy: -50,
-      color: popped.length >= 3 ? '#FACC15' : '#FFFFFF',
+      color: popped.length >= 3 ? '#FFB800' : trailC,
       life: 0.92,
       maxLife: 0.92,
       scale: popped.length >= 3 ? 1.2 : 1,
@@ -874,7 +1301,13 @@ export const LoopSmithCanvas: React.FC = () => {
 
   const handlePointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
     const s = simRef.current;
-    if (s.state !== 'PLAYING') return;
+    if (s.state !== 'PLAYING' || s.shopOpen) return;
+    if (s.tutorialActive) {
+      s.tutorialActive = false;
+      s.hasSeenTutorial = true;
+      localStorage.setItem(KEY_TUTORIAL, 'true');
+      syncHud();
+    }
     e.currentTarget.setPointerCapture(e.pointerId);
     s.isDrawing = true;
     s.lasso = [getPt(e)];
@@ -884,7 +1317,7 @@ export const LoopSmithCanvas: React.FC = () => {
 
   const handlePointerMove = (e: React.PointerEvent<HTMLCanvasElement>) => {
     const s = simRef.current;
-    if (s.state !== 'PLAYING' || !s.isDrawing || s.lasso.length === 0) return;
+    if (s.state !== 'PLAYING' || s.shopOpen || !s.isDrawing || s.lasso.length === 0) return;
     const pt = getPt(e);
     const last = s.lasso[s.lasso.length - 1];
     const dx = pt.x - last.x;
@@ -897,11 +1330,39 @@ export const LoopSmithCanvas: React.FC = () => {
       webSoundEngine.playTrailTick((s.tickCount / 2) % 8);
     }
 
-    // Immediate graze/collision check
     for (const n of s.nodes) {
       if (n.type !== 'RED_HAZARD' || n.spawnGrace > 0) continue;
       const dSq = pointToSegmentDistanceSq(n.pos, last, pt);
-      if (dSq <= (n.radius + 3.5) ** 2) {
+      if (dSq <= (n.radius + 2.5) ** 2) {
+        if (s.shieldCharges > 0) {
+          s.shieldCharges -= 1;
+          n.type = 'GOLD';
+          n.radius = computeVisualRadius('GOLD', s.width);
+          n.hitRadius = computeHitRadius('GOLD', n.radius);
+          s.shockwaves.push({
+            x: n.pos.x,
+            y: n.pos.y,
+            radius: 8,
+            maxRadius: 110,
+            color: '#00F0FF',
+            life: 0.35,
+            maxLife: 0.35,
+          });
+          spawnBurst(s, n.pos.x, n.pos.y, '#00F0FF', 22);
+          s.callouts.push({
+            text: 'SHIELD DEFLECT!',
+            x: n.pos.x,
+            y: n.pos.y - 18,
+            vy: -42,
+            color: '#00F0FF',
+            life: 1.0,
+            maxLife: 1.0,
+            scale: 1.15,
+          });
+          webSoundEngine.playPopChime(s.combo, 2, true);
+          syncHud();
+          return;
+        }
         spawnBurst(s, n.pos.x, n.pos.y, '#FF3B5C', 28);
         triggerGameOver(s, 'HAZARD COLLISION');
         return;
@@ -910,7 +1371,8 @@ export const LoopSmithCanvas: React.FC = () => {
         s.grazedIds.add(n.id);
         s.score += 75 * s.combo;
         if (s.feverTime <= 0) {
-          s.fever = Math.min(1, s.fever + 0.06);
+          const feverMult = (1 + s.upgrades.fever_magnet * 0.12) * (s.isVip ? 2 : 1);
+          s.fever = Math.min(1, s.fever + 0.06 * feverMult);
           if (s.fever >= 1) {
             s.feverTime = 8;
             convertHazardsToGold(s, 'FEVER MODE · 8s');
@@ -922,7 +1384,7 @@ export const LoopSmithCanvas: React.FC = () => {
           x: n.pos.x,
           y: n.pos.y - 16,
           vy: -48,
-          color: '#FACC15',
+          color: '#FFB800',
           life: 0.85,
           maxLife: 0.85,
           scale: 1.05,
@@ -953,69 +1415,82 @@ export const LoopSmithCanvas: React.FC = () => {
     s.grazedIds.clear();
   };
 
+  const handlePurchaseUpgrade = (upg: ArmoryUpgradeDef): boolean => {
+    const s = simRef.current;
+    const curLvl = upgradeLevels[upg.id] ?? 0;
+    if (curLvl >= ARMORY_MAX_LEVEL) return false;
+    const cost = getUpgradeCost(upg, curLvl);
+    if (s.totalCoins < cost) return false;
+
+    s.totalCoins -= cost;
+    localStorage.setItem(KEY_COINS, String(s.totalCoins));
+    const nextLevels = { ...upgradeLevels, [upg.id]: curLvl + 1 };
+    setUpgradeLevels(nextLevels);
+    s.upgrades = nextLevels;
+    localStorage.setItem(KEY_UPGRADES, JSON.stringify(nextLevels));
+    if (upg.id === 'shield_matrix' && s.state === 'PLAYING' && s.shieldCharges === 0 && curLvl === 0) {
+      s.shieldCharges = 1;
+    }
+    syncHud();
+    return true;
+  };
+
+  const handleSelectSkin = (skin: SkinDef): 'equipped' | 'unlocked' | 'insufficient' => {
+    const s = simRef.current;
+    const alreadyUnlocked =
+      skin.cost === 0 ||
+      unlockedSkins.includes(skin.id) ||
+      (skin.id === 'solar_flare_gold' && isVip);
+    if (alreadyUnlocked) {
+      setEquippedSkin(skin.id);
+      s.equippedSkin = skin.id;
+      localStorage.setItem(KEY_EQUIPPED_TRAIL, skin.id);
+      return 'equipped';
+    }
+    if (s.totalCoins >= skin.cost) {
+      s.totalCoins -= skin.cost;
+      localStorage.setItem(KEY_COINS, String(s.totalCoins));
+      const next = [...unlockedSkins, skin.id];
+      setUnlockedSkins(next);
+      localStorage.setItem(KEY_TRAILS, JSON.stringify(next));
+      setEquippedSkin(skin.id);
+      s.equippedSkin = skin.id;
+      localStorage.setItem(KEY_EQUIPPED_TRAIL, skin.id);
+      syncHud();
+      return 'unlocked';
+    }
+    return 'insufficient';
+  };
+
+  const handlePurchaseVip = (): boolean => {
+    if (isVip) return false;
+    setIsVip(true);
+    simRef.current.isVip = true;
+    localStorage.setItem(KEY_VIP, 'true');
+    if (!unlockedSkins.includes('solar_flare_gold')) {
+      const next = [...unlockedSkins, 'solar_flare_gold' as SkinId];
+      setUnlockedSkins(next);
+      localStorage.setItem(KEY_TRAILS, JSON.stringify(next));
+    }
+    setEquippedSkin('solar_flare_gold');
+    simRef.current.equippedSkin = 'solar_flare_gold';
+    localStorage.setItem(KEY_EQUIPPED_TRAIL, 'solar_flare_gold');
+    syncHud();
+    return true;
+  };
+
+  const handleClaimSupplyDrop = (): number => {
+    const s = simRef.current;
+    s.totalCoins += 150;
+    localStorage.setItem(KEY_COINS, String(s.totalCoins));
+    syncHud();
+    return 150;
+  };
+
   return (
-    <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-stretch">
-      <div className="lg:col-span-8 flex flex-col rounded-xl border border-white/10 bg-[#101622] overflow-hidden">
-        <div className="flex flex-wrap items-center justify-between gap-4 px-5 py-3.5 border-b border-white/10 bg-[#0B101B]">
-          <div className="flex items-center gap-6">
-            <div>
-              <div className="text-[11px] text-slate-400">Score</div>
-              <div className="text-xl font-mono font-semibold text-white tabular-nums">{hud.score}</div>
-            </div>
-            <div>
-              <div className="text-[11px] text-slate-400">Best · Coins</div>
-              <div className="text-sm font-mono font-semibold text-slate-300 tabular-nums">
-                {hud.highScore} · {hud.totalCoins}
-              </div>
-            </div>
-            <div>
-              <div className="text-[11px] text-slate-400">
-                {hud.waveType === 'GOLD_RUSH' ? 'Gold Rush' : `Wave ${hud.waveNumber}`}
-              </div>
-              <div
-                className={`text-sm font-mono font-semibold tabular-nums ${
-                  hud.waveType === 'GOLD_RUSH' ? 'text-amber-300' : 'text-cyan-300'
-                }`}
-              >
-                {Math.ceil(hud.waveTimeRemaining)}s · x{hud.combo}
-              </div>
-            </div>
-          </div>
-
-          <div className="flex items-center gap-3">
-            <div className="w-28">
-              <div className="flex justify-between text-[10px] font-mono text-slate-400 mb-1">
-                <span>{hud.feverTime > 0 ? 'FEVER 2X' : 'FEVER'}</span>
-                <span className="tabular-nums">
-                  {hud.feverTime > 0 ? `${hud.feverTime.toFixed(1)}s` : `${Math.round(hud.fever * 100)}%`}
-                </span>
-              </div>
-              <div className="h-1.5 w-full rounded-full bg-slate-800 overflow-hidden">
-                <div
-                  className={`h-full transition-all ${
-                    hud.feverTime > 0 ? 'bg-amber-400' : 'bg-fuchsia-400'
-                  }`}
-                  style={{ width: `${Math.round(hud.fever * 100)}%` }}
-                />
-              </div>
-            </div>
-
-            <button
-              type="button"
-              onClick={() => setMuted((v) => !v)}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-white/10 bg-white/5 hover:bg-white/10 text-xs font-medium text-slate-200 transition-colors whitespace-nowrap shrink-0"
-            >
-              {muted ? (
-                <VolumeX className="w-3.5 h-3.5 text-slate-400" />
-              ) : (
-                <Volume2 className="w-3.5 h-3.5 text-cyan-400" />
-              )}
-              <span>{muted ? 'Muted' : 'SFX On'}</span>
-            </button>
-          </div>
-        </div>
-
-        <div className="relative h-[520px] sm:h-[580px] w-full select-none touch-none">
+    <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-start">
+      <div className="lg:col-span-7 flex justify-center">
+        <div className="relative w-full max-w-[400px] aspect-[6/11] bg-[#090C14] select-none touch-none overflow-hidden">
           <canvas
             ref={canvasRef}
             onPointerDown={handlePointerDown}
@@ -1025,33 +1500,231 @@ export const LoopSmithCanvas: React.FC = () => {
             className="block w-full h-full cursor-crosshair"
           />
 
-          {hud.state === 'GAME_OVER' && (
-            <div className="absolute inset-0 flex flex-col items-center justify-center bg-[#070913]/85 backdrop-blur-sm p-6 text-center">
-              <div className="text-xs font-mono font-semibold text-rose-400">{hud.gameOverReason}</div>
-              <div className="mt-1 text-5xl font-mono font-bold text-white tabular-nums">{hud.score}</div>
-              <div className="mt-2 text-xs font-mono text-amber-300 tabular-nums">
-                BEST {hud.highScore} · +{hud.runCoins} COINS · RUN #{hud.runCount}
+          {/* COMPACT FULL-BLEED TOP HUD */}
+          {!shopOpen && (
+            <div className="pointer-events-none absolute inset-x-0 top-0 z-20 flex items-start justify-between px-3.5 pt-3">
+            {/* Top-left: Score & compact currency readout */}
+            <div className="min-w-0">
+              <div className="font-mono font-bold text-lg leading-none text-white tabular-nums">
+                {hud.state === 'HOME' ? `BEST ${hud.highScore}` : hud.score}
               </div>
+              <div className="mt-1 font-mono text-[10px] font-semibold text-[#FFB800] tabular-nums">
+                {isVip ? 'VIP · ' : ''}C:{hud.totalCoins} · S:{hud.sparks}
+                {hud.state === 'PLAYING' && hud.shieldCharges > 0 ? ' · SHD' : ''}
+              </div>
+            </div>
+
+            {/* Top-center: Compact wave/timer line, thin bar, and fever multiplier */}
+            {hud.state !== 'HOME' && (
+              <div className="flex flex-col items-center text-center">
+                <div
+                  className={`font-mono text-[10px] font-semibold leading-none tabular-nums ${
+                    hud.waveType === 'GOLD_RUSH' ? 'text-[#FFB800]' : 'text-slate-400'
+                  }`}
+                >
+                  {hud.waveType === 'GOLD_RUSH' ? 'GOLD RUSH' : `WAVE ${hud.waveNumber}`} ·{' '}
+                  {Math.ceil(hud.waveTimeRemaining)}s
+                </div>
+                <div className="mt-1.5 h-1 w-20 rounded-full bg-slate-800/80 overflow-hidden">
+                  <div
+                    className={`h-full transition-all ${
+                      hud.feverTime > 0 ? 'bg-[#FFB800]' : 'bg-fuchsia-400'
+                    }`}
+                    style={{ width: `${Math.round(hud.fever * 100)}%` }}
+                  />
+                </div>
+                <div
+                  className={`mt-1 font-mono text-[9.5px] font-semibold leading-none tabular-nums ${
+                    hud.feverTime > 0 ? 'text-[#FFB800]' : 'text-slate-300'
+                  }`}
+                >
+                  {hud.feverTime > 0
+                    ? `FEVER ${hud.feverTime.toFixed(1)}s · 2x`
+                    : `FEVER ${Math.round(hud.fever * 100)}% · x${hud.combo}`}
+                </div>
+              </div>
+            )}
+
+            {/* Top-right: Thin-bordered compact pill buttons for SHOP & SFX */}
+            <div className="pointer-events-auto flex items-center gap-1.5 shrink-0">
+              {hud.state === 'PLAYING' && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    simRef.current.state = 'PAUSED';
+                    simRef.current.isDrawing = false;
+                    simRef.current.lasso = [];
+                    syncHud();
+                  }}
+                  aria-label="Pause"
+                  className="inline-flex items-center justify-center h-6 w-6 rounded-full border border-white/30 bg-[#111625]/80 hover:bg-[#111625] text-slate-200 transition-colors"
+                >
+                  <Pause className="w-3 h-3" />
+                </button>
+              )}
               <button
                 type="button"
-                onClick={startNewRun}
-                className="mt-7 inline-flex items-center gap-2 px-7 py-3 rounded-lg bg-cyan-400 hover:bg-cyan-300 text-slate-950 font-semibold text-sm transition-colors whitespace-nowrap shrink-0"
+                onClick={() => setShopOpen(true)}
+                className="inline-flex items-center justify-center h-6 px-2.5 rounded-full border border-[#FFB800]/75 bg-[#111625]/80 hover:bg-[#111625] font-mono text-[10px] font-semibold text-[#FFB800] transition-colors"
               >
-                <RotateCcw className="w-4 h-4" />
-                <span>PLAY AGAIN</span>
+                SHOP
+              </button>
+              <button
+                type="button"
+                onClick={() => setMuted((v) => !v)}
+                className={`inline-flex items-center gap-1 h-6 px-2.5 rounded-full border bg-[#111625]/80 hover:bg-[#111625] font-mono text-[10px] font-semibold transition-colors ${
+                  muted
+                    ? 'border-slate-500/60 text-slate-400'
+                    : 'border-[#00F0FF]/75 text-[#00F0FF]'
+                }`}
+              >
+                {muted ? <VolumeX className="w-2.5 h-2.5" /> : <Volume2 className="w-2.5 h-2.5" />}
+                <span>{muted ? 'MUTE' : 'SFX'}</span>
               </button>
             </div>
+          </div>
+          )}
+
+          {/* HOME SCREEN OVERLAY */}
+          {hud.state === 'HOME' && !shopOpen && (
+            <div className="absolute inset-0 flex flex-col items-center justify-center bg-[#090C14]/45 p-6 text-center pointer-events-auto">
+              <div className="relative flex flex-col items-center justify-center w-64 h-64 rounded-full border-2 border-[#00F0FF]/85 shadow-[0_0_40px_rgba(0,240,255,0.22)] bg-[#090C14]/35">
+                <div className="text-4xl font-display font-extrabold tracking-tight text-white">
+                  LOOPSMITH
+                </div>
+                <div className="mt-1 text-[11px] font-mono tracking-widest text-[#00F0FF]">
+                  DRAW LOOPS · SURVIVE
+                </div>
+                <button
+                  type="button"
+                  onClick={() => startNewRun(false)}
+                  className="mt-6 inline-flex items-center gap-2 px-10 py-3 rounded-full bg-[#00F0FF] hover:bg-cyan-300 text-[#090C14] font-display font-bold text-sm tracking-wide shadow-[0_0_24px_rgba(0,240,255,0.4)] transition-transform active:scale-95"
+                >
+                  <Play className="w-4 h-4 fill-current" />
+                  <span>PLAY</span>
+                </button>
+              </div>
+
+              <div className="mt-7 flex flex-col gap-3 w-56">
+                <button
+                  type="button"
+                  onClick={() => setShopOpen(true)}
+                  className="inline-flex items-center justify-center gap-2 px-6 py-2.5 rounded-full border-2 border-[#FFB800] bg-[#111625]/90 hover:bg-[#111625] text-[#FFB800] font-semibold text-xs tracking-wide transition-colors"
+                >
+                  <ShoppingBag className="w-3.5 h-3.5" />
+                  <span>SHOP</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => startNewRun(true)}
+                  className="inline-flex items-center justify-center gap-2 px-6 py-2.5 rounded-full border-2 border-[#00F0FF] bg-[#111625]/90 hover:bg-[#111625] text-[#00F0FF] font-semibold text-xs tracking-wide transition-colors"
+                >
+                  <span>HOW TO PLAY</span>
+                </button>
+              </div>
+            </div>
+          )}
+
+          {/* PAUSE OVERLAY */}
+          {hud.state === 'PAUSED' && !shopOpen && (
+            <div className="absolute inset-0 flex flex-col items-center justify-center bg-[#090C14]/85 backdrop-blur-sm p-6 text-center">
+              <div className="text-3xl font-display font-bold text-white">PAUSED</div>
+              <div className="mt-1.5 text-xs font-mono text-[#00F0FF]">
+                SCORE {hud.score} · WAVE {hud.waveNumber}
+              </div>
+              <div className="mt-7 flex flex-col gap-3 w-56">
+                <button
+                  type="button"
+                  onClick={() => {
+                    simRef.current.state = 'PLAYING';
+                    syncHud();
+                  }}
+                  className="px-6 py-3 rounded-full bg-[#00F0FF] text-[#090C14] font-bold text-sm"
+                >
+                  RESUME
+                </button>
+                <button
+                  type="button"
+                  onClick={() => startNewRun(false)}
+                  className="px-6 py-2.5 rounded-full border border-[#00F0FF] bg-[#111625] text-white font-semibold text-xs"
+                >
+                  PLAY AGAIN
+                </button>
+                <button
+                  type="button"
+                  onClick={initHomeShowcase}
+                  className="px-6 py-2.5 rounded-full border border-[#FFB800] bg-[#111625] text-[#FFB800] font-semibold text-xs"
+                >
+                  HOME
+                </button>
+              </div>
+            </div>
+          )}
+
+          {/* GAME OVER OVERLAY */}
+          {hud.state === 'GAME_OVER' && !shopOpen && (
+            <div className="absolute inset-0 flex flex-col items-center justify-center bg-[#090C14]/88 backdrop-blur-sm p-6 text-center">
+              <div className="text-xs font-mono font-semibold text-rose-400">{hud.gameOverReason}</div>
+              <div className="mt-1 text-5xl font-mono font-bold text-white tabular-nums">{hud.score}</div>
+              <div className="mt-2 text-xs font-mono text-[#FFB800] tabular-nums">
+                BEST {hud.highScore} · +{hud.runCoins} COINS · RUN #{hud.runCount}
+              </div>
+              <div className="mt-6 flex flex-col gap-3 w-64">
+                <button
+                  type="button"
+                  onClick={() => startNewRun(false)}
+                  className="inline-flex items-center justify-center gap-2 px-7 py-3 rounded-full bg-[#00F0FF] hover:bg-cyan-300 text-[#090C14] font-bold text-sm transition-colors"
+                >
+                  <RotateCcw className="w-4 h-4" />
+                  <span>PLAY AGAIN</span>
+                </button>
+                <div className="grid grid-cols-2 gap-2.5">
+                  <button
+                    type="button"
+                    onClick={() => setShopOpen(true)}
+                    className="inline-flex items-center justify-center gap-1.5 px-4 py-2.5 rounded-xl border border-[#FFB800]/60 bg-[#111625] text-[#FFB800] font-semibold text-xs"
+                  >
+                    <ShoppingBag className="w-3.5 h-3.5" />
+                    <span>SHOP</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={initHomeShowcase}
+                    className="inline-flex items-center justify-center gap-1.5 px-4 py-2.5 rounded-xl border border-[#00F0FF]/60 bg-[#111625] text-[#00F0FF] font-semibold text-xs"
+                  >
+                    <Home className="w-3.5 h-3.5" />
+                    <span>HOME</span>
+                  </button>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* DEDICATED FULL-SCREEN ARMORY SHOP PAGE */}
+          {shopOpen && (
+            <ShopScreen
+              totalCoins={hud.totalCoins}
+              upgradeLevels={upgradeLevels}
+              unlockedSkins={unlockedSkins}
+              equippedSkin={equippedSkin}
+              isVip={isVip}
+              onClose={() => setShopOpen(false)}
+              onPurchaseUpgrade={handlePurchaseUpgrade}
+              onSelectSkin={handleSelectSkin}
+              onPurchaseVip={handlePurchaseVip}
+              onClaimSupplyDrop={handleClaimSupplyDrop}
+            />
           )}
         </div>
       </div>
 
-      <aside className="lg:col-span-4 flex flex-col gap-5">
-        <div className="rounded-xl border border-white/10 bg-[#101622] p-5">
+      <aside className="lg:col-span-5 flex flex-col gap-5">
+        <div className="rounded-xl border border-white/10 bg-[#111625] p-5">
           <h3 className="text-base font-display font-semibold text-white">Arena Rules & Nodes</h3>
           <div className="mt-3.5 space-y-3 text-xs text-slate-300">
             <div className="flex items-start justify-between gap-3 pb-2.5 border-b border-white/5">
               <div>
-                <div className="font-medium text-cyan-300">Cyan · Gold Nodes</div>
+                <div className="font-medium text-[#00F0FF]">Cyan · Gold Nodes</div>
                 <div className="text-slate-400 mt-0.5">Standard 100 pts and High Value 350 pts</div>
               </div>
               <span className="font-mono text-slate-300 shrink-0">+1..4 Coins</span>
@@ -1068,39 +1741,33 @@ export const LoopSmithCanvas: React.FC = () => {
                 <div className="font-medium text-rose-400">Red Spiked Hazard</div>
                 <div className="text-slate-400 mt-0.5">Pass within 18dp without touching for +2x GRAZE</div>
               </div>
-              <span className="font-mono text-amber-300 shrink-0">Graze</span>
+              <span className="font-mono text-[#FFB800] shrink-0">Graze</span>
             </div>
             <div className="flex items-start justify-between gap-3">
               <div>
                 <div className="font-medium text-white">Overload Ring & Fever</div>
                 <div className="text-slate-400 mt-0.5">Overload fills if crowded; Fever turns hazards Gold for 8s</div>
               </div>
-              <span className="font-mono text-amber-300 shrink-0">45s / 15s</span>
+              <span className="font-mono text-[#FFB800] shrink-0">45s / 15s</span>
             </div>
           </div>
         </div>
 
-        <div className="rounded-xl border border-white/10 bg-[#101622] p-5">
+        <div className="rounded-xl border border-white/10 bg-[#111625] p-5">
           <div className="flex items-center justify-between">
-            <h3 className="text-base font-display font-semibold text-white">Overload Perimeter</h3>
-            <span className="font-mono text-xs text-slate-300 tabular-nums">
+            <h3 className="text-base font-display font-semibold text-white">Arena Energy Bar</h3>
+            <span className="font-mono text-xs text-[#00F0FF] tabular-nums">
               {Math.round(hud.overload * 100)}%
             </span>
           </div>
           <div className="mt-3 h-2 w-full rounded-full bg-slate-800 overflow-hidden">
             <div
-              className={`h-full transition-all ${
-                hud.overload >= 0.78
-                  ? 'bg-rose-500'
-                  : hud.overload >= 0.5
-                    ? 'bg-orange-400'
-                    : 'bg-sky-400'
-              }`}
+              className="h-full bg-[#00F0FF] transition-all"
               style={{ width: `${Math.round(hud.overload * 100)}%` }}
             />
           </div>
           <p className="mt-3 text-xs text-slate-400 leading-relaxed">
-            Closing loops drains Overload pressure and builds Fever charge. Every 45s escalating hazard wave transitions into a 15s hazard-free Gold Rush.
+            Tracked along the bottom-left vertical cyan bar. Closing loops drains Overload pressure and builds Fever charge; every 45s escalating hazard wave transitions into a 15s hazard-free Gold Rush.
           </p>
         </div>
       </aside>

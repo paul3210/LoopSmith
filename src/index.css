@@ -17,3 +17,85 @@
     font-variant-numeric: tabular-nums;
   }
 }
+
+@keyframes armoryShimmerSweep {
+  0%, 55% {
+    transform: translateX(-140%) skewX(-22deg);
+    opacity: 0;
+  }
+  65% {
+    opacity: 0.9;
+  }
+  88% {
+    transform: translateX(240%) skewX(-22deg);
+    opacity: 0;
+  }
+  100% {
+    transform: translateX(240%) skewX(-22deg);
+    opacity: 0;
+  }
+}
+
+@keyframes armoryFloat {
+  0%, 100% {
+    transform: translateY(0px) scale(1);
+  }
+  50% {
+    transform: translateY(-2.5px) scale(1.04);
+  }
+}
+
+@keyframes armoryCrateBob {
+  0%, 100% {
+    transform: translateY(0px) rotate(-2deg);
+  }
+  50% {
+    transform: translateY(-4px) rotate(2deg);
+  }
+}
+
+@keyframes armoryCyanBreathe {
+  0%, 100% {
+    box-shadow: 0 0 12px rgba(0, 240, 255, 0.16), inset 0 0 10px rgba(0, 240, 255, 0.06);
+    border-color: rgba(0, 240, 255, 0.55);
+  }
+  50% {
+    box-shadow: 0 0 22px rgba(0, 240, 255, 0.34), inset 0 0 16px rgba(0, 240, 255, 0.14);
+    border-color: rgba(0, 240, 255, 0.95);
+  }
+}
+
+@keyframes armoryCardPop {
+  0% {
+    transform: scale(1);
+  }
+  35% {
+    transform: scale(1.05);
+  }
+  70% {
+    transform: scale(0.98);
+  }
+  100% {
+    transform: scale(1);
+  }
+}
+
+.animate-armory-shimmer {
+  animation: armoryShimmerSweep 3.4s ease-in-out infinite;
+}
+
+.animate-armory-float {
+  animation: armoryFloat 2.6s ease-in-out infinite;
+}
+
+.animate-armory-crate {
+  animation: armoryCrateBob 2.2s ease-in-out infinite;
+}
+
+.animate-armory-breathe {
+  animation: armoryCyanBreathe 2.4s ease-in-out infinite;
+}
+
+.animate-armory-pop {
+  animation: armoryCardPop 0.32s cubic-bezier(0.22, 1, 0.36, 1);
+}

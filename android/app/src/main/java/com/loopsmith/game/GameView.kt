@@ -8,7 +8,6 @@ import android.graphics.DashPathEffect
 import android.graphics.LinearGradient
 import android.graphics.Paint
 import android.graphics.Path
-import android.graphics.PathMeasure
 import android.graphics.RectF
 import android.graphics.Shader
 import android.graphics.Typeface
@@ -19,6 +18,7 @@ import android.view.SurfaceView
 import java.util.Locale
 import kotlin.math.PI
 import kotlin.math.cos
+import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.sin
 
@@ -44,21 +44,24 @@ class GameView(
     @Volatile
     private var viewHeight = 0f
 
-    private val bgColor = Color.rgb(7, 9, 19)
+    // Obsidian & Neon Palette
+    private val bgColor = Color.rgb(9, 12, 20)        // #090C14
+    private val cardColor = Color.rgb(17, 22, 37)    // #111625
+    private val cyanColor = Color.rgb(0, 240, 255)   // #00F0FF
+    private val goldColor = Color.rgb(255, 184, 0)   // #FFB800
+    private val magentaColor = Color.rgb(232, 121, 249)
+    private val emeraldColor = Color.rgb(52, 211, 153)
+    private val hazardColor = Color.rgb(255, 59, 92)
+
     private val gridPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
-        strokeWidth = 1f * density
-        color = Color.argb(28, 56, 189, 248)
+        strokeWidth = 1f
+        color = Color.argb(26, 0, 240, 255)
     }
-    private val borderTrackPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+    private val outerFramePaint = Paint().apply {
         style = Paint.Style.STROKE
-        strokeWidth = 4f * density
-        color = Color.argb(40, 148, 163, 184)
-    }
-    private val borderGaugePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        style = Paint.Style.STROKE
-        strokeWidth = 5f * density
-        strokeCap = Paint.Cap.ROUND
+        strokeWidth = 1f
+        color = Color.argb(56, 0, 240, 255)
     }
     private val trailOuterPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
@@ -84,6 +87,11 @@ class GameView(
         strokeWidth = 1.2f * density
         pathEffect = DashPathEffect(floatArrayOf(5f * density, 5f * density), 0f)
     }
+    private val tutorialLoopPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeCap = Paint.Cap.ROUND
+        strokeWidth = 3f * density
+    }
     private val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.FILL
     }
@@ -100,12 +108,7 @@ class GameView(
     }
 
     private val reusablePath = Path()
-    private val perimeterFullPath = Path()
-    private val perimeterProgressPath = Path()
-    private val pathMeasure = PathMeasure()
     private val reusableRect = RectF()
-    private var cachedPerimeterW = 0f
-    private var cachedPerimeterH = 0f
 
     init {
         holder.addCallback(this)
@@ -198,6 +201,14 @@ class GameView(
         val h = viewHeight
         if (w <= 0f || h <= 0f) return
 
+        if (engine.state == EngineState.SHOP) {
+            engine.shopScreen.draw(canvas, w, h, engine)
+            engine.statusToast?.let { toast ->
+                drawStatusToast(canvas, w, h, toast)
+            }
+            return
+        }
+
         canvas.drawColor(bgColor)
 
         canvas.save()
@@ -208,19 +219,27 @@ class GameView(
         drawShockwaves(canvas)
         drawZapArcs(canvas)
         drawNodes(canvas)
+
+        if (engine.state == EngineState.PLAYING && engine.tutorialOverlayAlpha > 0.01f) {
+            drawTutorialGhostOverlay(canvas, w)
+        }
+
         drawLassoTrail(canvas, w, h)
         drawParticles(canvas)
         drawCallouts(canvas)
 
         canvas.restore()
 
-        drawOverloadPerimeterGauge(canvas, w, h)
-        drawHud(canvas, w)
+        if (engine.state != EngineState.HOME) {
+            drawBottomLeftEnergyBar(canvas, h)
+            drawHud(canvas, w)
+        }
 
-        if (engine.isShopOpen) {
-            drawShopModal(canvas, w, h)
-        } else if (engine.state == EngineState.GAME_OVER) {
-            drawGameOverOverlay(canvas, w, h)
+        when (engine.state) {
+            EngineState.HOME -> drawHomeOverlay(canvas, w, h)
+            EngineState.PAUSED -> drawPauseOverlay(canvas, w, h)
+            EngineState.GAME_OVER -> drawGameOverOverlay(canvas, w, h)
+            EngineState.PLAYING, EngineState.SHOP -> Unit
         }
 
         engine.statusToast?.let { toast ->
@@ -229,55 +248,304 @@ class GameView(
     }
 
     private fun drawArenaGrid(canvas: Canvas, w: Float, h: Float) {
-        val spacing = 48f * density
-        val driftX = (engine.timeSec * 10f * density) % spacing
-        val driftY = (engine.timeSec * 6f * density) % spacing
+        val colStep = w / 6f
+        val rowStep = h / 11f
+        val driftX = (engine.timeSec * 8f * density) % colStep
+        val driftY = (engine.timeSec * 5f * density) % rowStep
 
-        var x = -spacing + driftX
-        while (x < w + spacing) {
+        var x = -colStep + driftX
+        while (x < w + colStep) {
             canvas.drawLine(x, 0f, x, h, gridPaint)
-            x += spacing
+            x += colStep
         }
-        var y = -spacing + driftY
-        while (y < h + spacing) {
+        var y = -rowStep + driftY
+        while (y < h + rowStep) {
             canvas.drawLine(0f, y, w, y, gridPaint)
-            y += spacing
+            y += rowStep
+        }
+
+        // Subtle 1px full-bleed outer border frame
+        canvas.drawRect(0.5f, 0.5f, w - 0.5f, h - 0.5f, outerFramePaint)
+    }
+
+    private fun drawBottomLeftEnergyBar(canvas: Canvas, h: Float) {
+        val barW = 5.5f * density
+        val barH = min(h * 0.21f, 128f * density)
+        val left = 10f * density
+        val bottom = h - 16f * density
+        val top = bottom - barH
+        val radius = barW * 0.5f
+
+        reusableRect.set(left, top, left + barW, bottom)
+        fillPaint.color = Color.argb(140, 17, 22, 37)
+        canvas.drawRoundRect(reusableRect, radius, radius, fillPaint)
+
+        strokePaint.color = withAlpha(cyanColor, 76)
+        strokePaint.strokeWidth = 1f
+        canvas.drawRoundRect(reusableRect, radius, radius, strokePaint)
+
+        val energy = engine.overloadProgress.coerceIn(0f, 1f)
+        if (energy > 0.005f) {
+            val fillH = max(barW, barH * energy)
+            val fillTop = bottom - fillH
+            val barColor = if (energy >= 0.85f) {
+                val pulse = (195 + 60 * sin(engine.timeSec * 12f)).toInt().coerceIn(130, 255)
+                withAlpha(cyanColor, pulse)
+            } else {
+                withAlpha(cyanColor, 230)
+            }
+
+            // Soft tight outer cyan glow
+            reusableRect.set(left - 1.5f * density, fillTop - 1f * density, left + barW + 1.5f * density, bottom + 1f * density)
+            fillPaint.color = withAlpha(cyanColor, 36)
+            canvas.drawRoundRect(reusableRect, radius + 1.5f * density, radius + 1.5f * density, fillPaint)
+
+            reusableRect.set(left, fillTop, left + barW, bottom)
+            fillPaint.color = barColor
+            canvas.drawRoundRect(reusableRect, radius, radius, fillPaint)
         }
     }
 
-    private fun drawOverloadPerimeterGauge(canvas: Canvas, w: Float, h: Float) {
-        val pad = 8f * density
-        if (cachedPerimeterW != w || cachedPerimeterH != h) {
-            cachedPerimeterW = w
-            cachedPerimeterH = h
-            perimeterFullPath.reset()
-            val rx = 18f * density
-            reusableRect.set(pad, pad, w - pad, h - pad)
-            perimeterFullPath.addRoundRect(reusableRect, rx, rx, Path.Direction.CW)
-        }
+    private fun drawTutorialGhostOverlay(canvas: Canvas, w: Float) {
+        val alphaFactor = engine.tutorialOverlayAlpha.coerceIn(0f, 1f)
+        val cx = engine.tutorialTargetCenter.x
+        val cy = engine.tutorialTargetCenter.y
+        val rx = engine.tutorialTargetRadius
+        val ry = engine.tutorialTargetRadius * 0.72f
+        val t = engine.timeSec
 
-        canvas.drawPath(perimeterFullPath, borderTrackPaint)
+        // Faint animated dotted cyan loop circling two center nodes
+        val dashOffset = -t * 36f * density
+        tutorialLoopPaint.pathEffect = DashPathEffect(
+            floatArrayOf(10f * density, 9f * density),
+            dashOffset
+        )
+        tutorialLoopPaint.strokeWidth = 8f * density
+        tutorialLoopPaint.color = withAlpha(cyanColor, (48 * alphaFactor).toInt())
+        reusableRect.set(cx - rx, cy - ry, cx + rx, cy + ry)
+        canvas.drawOval(reusableRect, tutorialLoopPaint)
 
-        val overload = engine.overloadProgress.coerceIn(0f, 1f)
-        if (overload > 0.005f) {
-            pathMeasure.setPath(perimeterFullPath, false)
-            val totalLen = pathMeasure.length
-            perimeterProgressPath.reset()
-            pathMeasure.getSegment(0f, totalLen * overload, perimeterProgressPath, true)
+        tutorialLoopPaint.strokeWidth = 2.6f * density
+        tutorialLoopPaint.color = withAlpha(cyanColor, (205 * alphaFactor).toInt())
+        canvas.drawOval(reusableRect, tutorialLoopPaint)
 
-            val gaugeColor = when {
-                overload >= 0.78f -> Color.rgb(255, 59, 92)
-                overload >= 0.50f -> Color.rgb(251, 146, 60)
-                else -> Color.rgb(56, 189, 248)
-            }
-            val pulseAlpha = if (overload >= 0.78f) {
-                (170 + 85 * sin(engine.timeSec * 12f)).toInt().coerceIn(100, 255)
-            } else {
-                220
-            }
-            borderGaugePaint.color = withAlpha(gaugeColor, pulseAlpha)
-            canvas.drawPath(perimeterProgressPath, borderGaugePaint)
-        }
+        // Animated ghost finger cursor orbiting the dotted loop
+        val angle = t * 2.1f
+        val gx = cx + cos(angle) * rx
+        val gy = cy + sin(angle) * ry
+        fillPaint.color = withAlpha(cyanColor, (70 * alphaFactor).toInt())
+        canvas.drawCircle(gx, gy, 15f * density, fillPaint)
+        fillPaint.color = withAlpha(Color.WHITE, (235 * alphaFactor).toInt())
+        canvas.drawCircle(gx, gy, 5.5f * density, fillPaint)
+
+        // Crisp tutorial prompt pill above the ghost loop
+        val promptW = min(w - 28f * density, 344f * density)
+        val promptH = 50f * density
+        val promptTop = max(74f * density, cy - ry - 72f * density)
+        reusableRect.set(cx - promptW * 0.5f, promptTop, cx + promptW * 0.5f, promptTop + promptH)
+
+        fillPaint.color = withAlpha(cardColor, (224 * alphaFactor).toInt())
+        canvas.drawRoundRect(reusableRect, 14f * density, 14f * density, fillPaint)
+        strokePaint.color = withAlpha(cyanColor, (175 * alphaFactor).toInt())
+        strokePaint.strokeWidth = 1.4f * density
+        canvas.drawRoundRect(reusableRect, 14f * density, 14f * density, strokePaint)
+
+        textPaint.textAlign = Paint.Align.CENTER
+        textPaint.textSize = 11.5f * density
+        textPaint.color = withAlpha(Color.WHITE, (255 * alphaFactor).toInt())
+        canvas.drawText(
+            "DRAG A LOOP AROUND NODES — AVOID RED SPIKES",
+            cx,
+            promptTop + 22f * density,
+            textPaint
+        )
+
+        monoPaint.textAlign = Paint.Align.CENTER
+        monoPaint.textSize = 9.5f * density
+        monoPaint.color = withAlpha(cyanColor, (215 * alphaFactor).toInt())
+        canvas.drawText(
+            "RED SPIKES FROZEN · TOUCH ANYWHERE TO DRAW",
+            cx,
+            promptTop + 40f * density,
+            monoPaint
+        )
+    }
+
+    private fun drawHomeOverlay(canvas: Canvas, w: Float, h: Float) {
+        // Subtle dark wash keeping drifting nodes clearly visible behind the UI
+        fillPaint.color = Color.argb(115, 9, 12, 20)
+        canvas.drawRect(0f, 0f, w, h, fillPaint)
+
+        val topY = 16f * density
+        val sidePad = 14f * density
+
+        // Top HUD bar: BEST + COINS / SPARKS wallet on left, SHOP & SFX pills on right
+        monoPaint.textAlign = Paint.Align.LEFT
+        monoPaint.textSize = 13f * density
+        monoPaint.color = cyanColor
+        canvas.drawText("BEST ${engine.highScore}", sidePad, topY + 13f * density, monoPaint)
+
+        monoPaint.textSize = 10f * density
+        monoPaint.color = goldColor
+        val vipTag = if (engine.isVip()) "VIP · " else ""
+        canvas.drawText(
+            "${vipTag}C:${engine.totalCoins} · S:${engine.getSparks()}",
+            sidePad,
+            topY + 28f * density,
+            monoPaint
+        )
+
+        val pillH = 26f * density
+        val sfxW = 48f * density
+        val shopW = 50f * density
+        val gap = 6f * density
+
+        engine.muteButtonRect.set(w - sidePad - sfxW, topY, w - sidePad, topY + pillH)
+        engine.shopButtonRect.set(
+            engine.muteButtonRect.left - gap - shopW,
+            topY,
+            engine.muteButtonRect.left - gap,
+            topY + pillH
+        )
+        engine.pauseButtonRect.setEmpty()
+
+        drawHudChip(canvas, engine.shopButtonRect, "SHOP", goldColor)
+        drawHudChip(
+            canvas,
+            engine.muteButtonRect,
+            if (soundManager.isMuted()) "MUTE" else "SFX",
+            if (soundManager.isMuted()) Color.rgb(148, 163, 184) else cyanColor
+        )
+
+        // Centerpiece: Pulsing thin electric cyan ring around bold LOOPSMITH title & PLAY pill
+        val cx = w * 0.5f
+        val cy = h * 0.43f
+        val ringBaseR = min(w * 0.34f, 134f * density)
+        val pulse = 1f + 0.035f * sin(engine.timeSec * 3.0f)
+        val ringR = ringBaseR * pulse
+
+        // Outer ambient halo
+        strokePaint.color = withAlpha(cyanColor, 48)
+        strokePaint.strokeWidth = 10f * density
+        canvas.drawCircle(cx, cy, ringR, strokePaint)
+
+        // Crisp electric cyan ring
+        strokePaint.color = withAlpha(cyanColor, 220)
+        strokePaint.strokeWidth = 2.2f * density
+        canvas.drawCircle(cx, cy, ringR, strokePaint)
+
+        // Rotating arc accent on the ring
+        val sweepStart = (engine.timeSec * 48f) % 360f
+        reusableRect.set(cx - ringR, cy - ringR, cx + ringR, cy + ringR)
+        strokePaint.color = withAlpha(goldColor, 195)
+        strokePaint.strokeWidth = 2.6f * density
+        canvas.drawArc(reusableRect, sweepStart, 56f, false, strokePaint)
+
+        // Bold LOOPSMITH title
+        textPaint.textAlign = Paint.Align.CENTER
+        textPaint.textSize = 36f * density
+        textPaint.color = withAlpha(cyanColor, 85)
+        canvas.drawText("LOOPSMITH", cx, cy - 16f * density + 2f * density, textPaint)
+        textPaint.color = Color.WHITE
+        canvas.drawText("LOOPSMITH", cx, cy - 16f * density, textPaint)
+
+        monoPaint.textAlign = Paint.Align.CENTER
+        monoPaint.textSize = 10.5f * density
+        monoPaint.color = withAlpha(cyanColor, 200)
+        canvas.drawText("DRAW LOOPS · POP NODES · SURVIVE", cx, cy + 7f * density, monoPaint)
+
+        // Primary sleek pill-shaped PLAY button centered inside lower ring
+        val playW = min(ringBaseR * 1.48f, 204f * density)
+        val playH = 48f * density
+        val playTop = cy + 28f * density
+        engine.homePlayRect.set(cx - playW * 0.5f, playTop, cx + playW * 0.5f, playTop + playH)
+        drawPillButton(
+            canvas = canvas,
+            rect = engine.homePlayRect,
+            label = "PLAY",
+            fillColor = cyanColor,
+            strokeColor = cyanColor,
+            textColor = bgColor,
+            textSizeSp = 16f
+        )
+
+        // Secondary clean pill buttons below PLAY: SHOP (gold outline) and HOW TO PLAY (cyan outline)
+        val secW = min(w * 0.68f, 236f * density)
+        val secH = 44f * density
+        val secGap = 13f * density
+        val shopTop = max(cy + ringBaseR + 26f * density, engine.homePlayRect.bottom + 24f * density)
+
+        engine.homeShopRect.set(cx - secW * 0.5f, shopTop, cx + secW * 0.5f, shopTop + secH)
+        drawPillButton(
+            canvas = canvas,
+            rect = engine.homeShopRect,
+            label = "SHOP",
+            fillColor = Color.argb(215, 17, 22, 37),
+            strokeColor = goldColor,
+            textColor = goldColor,
+            textSizeSp = 13.5f
+        )
+
+        val howTop = engine.homeShopRect.bottom + secGap
+        engine.homeHowToPlayRect.set(cx - secW * 0.5f, howTop, cx + secW * 0.5f, howTop + secH)
+        drawPillButton(
+            canvas = canvas,
+            rect = engine.homeHowToPlayRect,
+            label = "HOW TO PLAY",
+            fillColor = Color.argb(215, 17, 22, 37),
+            strokeColor = cyanColor,
+            textColor = cyanColor,
+            textSizeSp = 13.5f
+        )
+
+        // Active trail badge footer
+        val equipped = engine.getEffectiveEquippedTrail()
+        monoPaint.textAlign = Paint.Align.CENTER
+        monoPaint.textSize = 10.5f * density
+        monoPaint.color = Color.argb(170, 203, 213, 225)
+        canvas.drawText(
+            "TRAIL: ${equipped.displayName.uppercase(Locale.US)} · RUNS ${engine.runCount}",
+            cx,
+            min(h - 24f * density, engine.homeHowToPlayRect.bottom + 28f * density),
+            monoPaint
+        )
+    }
+
+    private fun drawPauseOverlay(canvas: Canvas, w: Float, h: Float) {
+        fillPaint.color = Color.argb(218, 9, 12, 20)
+        canvas.drawRect(0f, 0f, w, h, fillPaint)
+
+        val cx = w * 0.5f
+        textPaint.textAlign = Paint.Align.CENTER
+        textPaint.textSize = 30f * density
+        textPaint.color = Color.WHITE
+        canvas.drawText("PAUSED", cx, h * 0.30f, textPaint)
+
+        monoPaint.textAlign = Paint.Align.CENTER
+        monoPaint.textSize = 13f * density
+        monoPaint.color = cyanColor
+        canvas.drawText(
+            "SCORE ${engine.score} · WAVE ${engine.waveNumber}",
+            cx,
+            h * 0.345f,
+            monoPaint
+        )
+
+        val btnW = min(w * 0.72f, 250f * density)
+        val btnH = 48f * density
+        val gap = 14f * density
+        var y = h * 0.41f
+
+        engine.pauseResumeRect.set(cx - btnW * 0.5f, y, cx + btnW * 0.5f, y + btnH)
+        drawPillButton(canvas, engine.pauseResumeRect, "RESUME", cyanColor, cyanColor, bgColor, 14.5f)
+        y += btnH + gap
+
+        engine.pausePlayAgainRect.set(cx - btnW * 0.5f, y, cx + btnW * 0.5f, y + btnH)
+        drawPillButton(canvas, engine.pausePlayAgainRect, "PLAY AGAIN", cardColor, cyanColor, Color.WHITE, 13.5f)
+        y += btnH + gap
+
+        engine.pauseHomeRect.set(cx - btnW * 0.5f, y, cx + btnW * 0.5f, y + btnH)
+        drawPillButton(canvas, engine.pauseHomeRect, "HOME", cardColor, goldColor, goldColor, 13.5f)
     }
 
     private fun drawLoopFlashes(canvas: Canvas) {
@@ -326,20 +594,21 @@ class GameView(
     }
 
     private fun drawNodes(canvas: Canvas) {
-        val showGrazeZone = engine.lassoPath.isNotEmpty()
+        val showGrazeZone = engine.state == EngineState.PLAYING && engine.lassoPath.isNotEmpty()
         val t = engine.timeSec
 
         for (node in engine.nodes) {
             val color = engine.colorForNodeType(node.type)
-            val pulse = 1f + 0.10f * sin(t * 5.2f + node.phase)
+            val pulse = 1f + 0.08f * sin(t * 5.2f + node.phase)
             val r = node.radius * pulse
             val alpha = if (node.spawnGraceTimer > 0f) 130 else 255
 
-            fillPaint.color = withAlpha(color, if (node.spawnGraceTimer > 0f) 28 else 52)
-            canvas.drawCircle(node.pos.x, node.pos.y, r * 1.65f, fillPaint)
+            // Tight subtle outer halo (~55% to 60% of a 6-column cell width in diameter)
+            fillPaint.color = withAlpha(color, if (node.spawnGraceTimer > 0f) 18 else 32)
+            canvas.drawCircle(node.pos.x, node.pos.y, r * 1.45f, fillPaint)
 
             if (node.type == NodeType.RED_HAZARD && showGrazeZone && node.spawnGraceTimer <= 0f) {
-                grazeRingPaint.color = withAlpha(Color.rgb(250, 204, 21), 95)
+                grazeRingPaint.color = withAlpha(goldColor, 85)
                 canvas.drawCircle(node.pos.x, node.pos.y, node.radius + 18f * density, grazeRingPaint)
             }
 
@@ -348,29 +617,29 @@ class GameView(
             canvas.rotate(node.rotation)
 
             strokePaint.color = withAlpha(color, alpha)
-            strokePaint.strokeWidth = 2.4f * density
+            strokePaint.strokeWidth = 2.0f * density
 
             when (node.type) {
                 NodeType.CYAN -> {
                     drawPolygon(canvas, 4, r, strokePaint)
                     fillPaint.color = withAlpha(Color.WHITE, (215 * alpha / 255f).toInt())
-                    canvas.drawCircle(0f, 0f, r * 0.30f, fillPaint)
+                    canvas.drawCircle(0f, 0f, r * 0.28f, fillPaint)
                 }
                 NodeType.GOLD -> {
-                    drawStar(canvas, 6, r * 1.15f, r * 0.55f, strokePaint)
-                    fillPaint.color = withAlpha(color, 130)
-                    canvas.drawCircle(0f, 0f, r * 0.36f, fillPaint)
+                    drawStar(canvas, 6, r * 1.08f, r * 0.50f, strokePaint)
+                    fillPaint.color = withAlpha(color, 120)
+                    canvas.drawCircle(0f, 0f, r * 0.34f, fillPaint)
                 }
                 NodeType.MAGENTA_PULSE -> {
                     canvas.drawCircle(0f, 0f, r, strokePaint)
-                    val innerR = r * (0.45f + 0.15f * sin(t * 8f + node.phase))
-                    fillPaint.color = withAlpha(color, 185)
+                    val innerR = r * (0.42f + 0.12f * sin(t * 8f + node.phase))
+                    fillPaint.color = withAlpha(color, 175)
                     canvas.drawCircle(0f, 0f, innerR, fillPaint)
                 }
                 NodeType.RED_HAZARD -> {
-                    drawStar(canvas, 8, r * 1.18f, r * 0.56f, strokePaint)
-                    fillPaint.color = withAlpha(color, 140)
-                    canvas.drawCircle(0f, 0f, r * 0.35f, fillPaint)
+                    drawStar(canvas, 8, r * 1.12f, r * 0.52f, strokePaint)
+                    fillPaint.color = withAlpha(color, 130)
+                    canvas.drawCircle(0f, 0f, r * 0.32f, fillPaint)
                 }
             }
             canvas.restore()
@@ -387,30 +656,40 @@ class GameView(
             reusablePath.lineTo(trail[i].x, trail[i].y)
         }
 
+        val equipped = engine.getEffectiveEquippedTrail()
+        val goldStarActive = engine.isUsingGoldStarTrail()
         val glowColor = engine.getComboTrailColor()
-        if (engine.isVip()) {
-            val baseHue = (engine.timeSec * 140f) % 360f
-            val prismaticColors = intArrayOf(
-                Color.HSVToColor(floatArrayOf(baseHue, 0.9f, 1f)),
-                Color.HSVToColor(floatArrayOf((baseHue + 90f) % 360f, 0.9f, 1f)),
-                Color.HSVToColor(floatArrayOf((baseHue + 180f) % 360f, 0.9f, 1f)),
-                Color.HSVToColor(floatArrayOf((baseHue + 270f) % 360f, 0.9f, 1f))
-            )
-            val shader = LinearGradient(0f, 0f, w, h, prismaticColors, null, Shader.TileMode.MIRROR)
+        if (equipped != TrailGlow.CYBER_CYAN || goldStarActive) {
+            val c1 = if (equipped != TrailGlow.CYBER_CYAN) equipped.previewColor else goldColor
+            val c2 = if (equipped != TrailGlow.CYBER_CYAN) equipped.secondaryColor else Color.rgb(255, 107, 0)
+            val shader = LinearGradient(0f, 0f, w, h, intArrayOf(c1, c2, c1), null, Shader.TileMode.MIRROR)
             trailOuterPaint.shader = shader
-            trailOuterPaint.alpha = 78
+            trailOuterPaint.alpha = 80
             trailMidPaint.shader = shader
-            trailMidPaint.alpha = 190
+            trailMidPaint.alpha = 195
         } else {
             trailOuterPaint.shader = null
             trailMidPaint.shader = null
-            trailOuterPaint.color = withAlpha(glowColor, 62)
-            trailMidPaint.color = withAlpha(glowColor, 165)
+            trailOuterPaint.color = withAlpha(glowColor, 68)
+            trailMidPaint.color = withAlpha(glowColor, 175)
         }
 
         canvas.drawPath(reusablePath, trailOuterPaint)
         canvas.drawPath(reusablePath, trailMidPaint)
         canvas.drawPath(reusablePath, trailCorePaint)
+
+        if (goldStarActive) {
+            fillPaint.color = withAlpha(goldColor, 235)
+            for (i in 2 until trail.size step 5) {
+                val pt = trail[i]
+                val starR = (4.0f + 1.3f * sin(engine.timeSec * 8f + i)) * density
+                canvas.save()
+                canvas.translate(pt.x, pt.y)
+                canvas.rotate((engine.timeSec * 65f + i * 24f) % 360f)
+                drawStar(canvas, 4, starR, starR * 0.36f, fillPaint)
+                canvas.restore()
+            }
+        }
 
         if (trail.size >= 8) {
             val start = trail[0]
@@ -440,27 +719,28 @@ class GameView(
     }
 
     private fun drawHud(canvas: Canvas, w: Float) {
-        val topY = 26f * density
-        val sidePad = 20f * density
+        val topY = 16f * density
+        val sidePad = 14f * density
 
-        // Score & Best/Coins/Sparks (top-left)
+        // Top-left: Score counter + compact currency/stats readout (C:... · S:...)
         monoPaint.textAlign = Paint.Align.LEFT
-        monoPaint.textSize = 26f * density
+        monoPaint.textSize = 21f * density
         monoPaint.color = Color.WHITE
-        canvas.drawText(engine.score.toString(), sidePad, topY + 22f * density, monoPaint)
+        canvas.drawText(engine.score.toString(), sidePad, topY + 18f * density, monoPaint)
 
-        textPaint.textAlign = Paint.Align.LEFT
-        textPaint.textSize = 10.5f * density
-        textPaint.color = if (engine.isVip()) Color.rgb(250, 204, 21) else Color.argb(175, 203, 213, 225)
+        monoPaint.textAlign = Paint.Align.LEFT
+        monoPaint.textSize = 9.5f * density
+        monoPaint.color = if (engine.isVip()) goldColor else Color.argb(185, 203, 213, 225)
         val vipTag = if (engine.isVip()) "VIP · " else ""
+        val shieldTag = if (engine.state == EngineState.PLAYING && engine.shieldCharges > 0) " · SHD" else ""
         canvas.drawText(
-            "${vipTag}C:${engine.totalCoins} · S:${engine.getSparks()}",
+            "${vipTag}C:${engine.totalCoins} · S:${engine.getSparks()}${shieldTag}",
             sidePad,
-            topY + 40f * density,
-            textPaint
+            topY + 32f * density,
+            monoPaint
         )
 
-        // Wave & Fever (top-center)
+        // Top-center: Compact wave/timer line, thin progress bar, and fever multiplier
         val cx = w * 0.5f
         val waveText = if (engine.currentWave == TempoWave.GOLD_RUSH) {
             String.format(Locale.US, "GOLD RUSH · %.0fs", engine.waveTimeRemaining)
@@ -468,76 +748,89 @@ class GameView(
             String.format(Locale.US, "WAVE %d · %.0fs", engine.waveNumber, engine.waveTimeRemaining)
         }
         monoPaint.textAlign = Paint.Align.CENTER
-        monoPaint.textSize = 11.5f * density
+        monoPaint.textSize = 10f * density
         monoPaint.color = if (engine.currentWave == TempoWave.GOLD_RUSH) {
-            Color.rgb(250, 204, 21)
+            goldColor
         } else {
             Color.rgb(148, 163, 184)
         }
-        canvas.drawText(waveText, cx, topY + 14f * density, monoPaint)
+        canvas.drawText(waveText, cx, topY + 10f * density, monoPaint)
 
-        val barW = min(w * 0.28f, 118f * density)
-        val barH = 7f * density
-        val barTop = topY + 22f * density
+        val barW = min(w * 0.24f, 98f * density)
+        val barH = 4.5f * density
+        val barTop = topY + 15f * density
         reusableRect.set(cx - barW * 0.5f, barTop, cx + barW * 0.5f, barTop + barH)
         fillPaint.color = Color.argb(55, 148, 163, 184)
-        canvas.drawRoundRect(reusableRect, 4f * density, 4f * density, fillPaint)
+        canvas.drawRoundRect(reusableRect, 3f * density, 3f * density, fillPaint)
 
         val feverRatio = engine.feverProgress.coerceIn(0f, 1f)
         if (feverRatio > 0.01f) {
             reusableRect.right = reusableRect.left + barW * feverRatio
-            fillPaint.color = if (engine.feverTimeRemaining > 0f) {
-                Color.rgb(250, 204, 21)
-            } else {
-                Color.rgb(232, 121, 249)
-            }
-            canvas.drawRoundRect(reusableRect, 4f * density, 4f * density, fillPaint)
+            fillPaint.color = if (engine.feverTimeRemaining > 0f) goldColor else magentaColor
+            canvas.drawRoundRect(reusableRect, 3f * density, 3f * density, fillPaint)
         }
 
-        monoPaint.textSize = 10f * density
-        monoPaint.color = if (engine.feverTimeRemaining > 0f) Color.rgb(250, 204, 21) else Color.argb(180, 226, 232, 240)
+        monoPaint.textSize = 9.2f * density
+        monoPaint.color = if (engine.feverTimeRemaining > 0f) goldColor else Color.argb(185, 226, 232, 240)
         val feverLabel = if (engine.feverTimeRemaining > 0f) {
             String.format(Locale.US, "FEVER %.1fs · 2x", engine.feverTimeRemaining)
         } else {
             "FEVER ${(feverRatio * 100).toInt()}% · x${engine.combo}"
         }
-        canvas.drawText(feverLabel, cx, barTop + 21f * density, monoPaint)
+        canvas.drawText(feverLabel, cx, barTop + 16f * density, monoPaint)
 
-        // Top-right corner: SHOP button + MUTE button
-        val btnW = 54f * density
-        val btnH = 32f * density
-        engine.muteButtonRect.set(w - sidePad - btnW, topY, w - sidePad, topY + btnH)
+        // Top-right: Compact pill buttons with thin borders for SHOP (#FFB800) & SFX (#00F0FF)
+        val pillH = 26f * density
+        val sfxW = 44f * density
+        val shopW = 48f * density
+        val gap = 5f * density
+
+        engine.muteButtonRect.set(w - sidePad - sfxW, topY, w - sidePad, topY + pillH)
         drawHudChip(
             canvas,
             engine.muteButtonRect,
             if (soundManager.isMuted()) "MUTE" else "SFX",
-            if (soundManager.isMuted()) Color.rgb(148, 163, 184) else Color.rgb(34, 211, 238)
+            if (soundManager.isMuted()) Color.rgb(148, 163, 184) else cyanColor
         )
 
         engine.shopButtonRect.set(
-            engine.muteButtonRect.left - 8f * density - btnW,
+            engine.muteButtonRect.left - gap - shopW,
             topY,
-            engine.muteButtonRect.left - 8f * density,
-            topY + btnH
+            engine.muteButtonRect.left - gap,
+            topY + pillH
         )
-        drawHudChip(canvas, engine.shopButtonRect, "SHOP", Color.rgb(250, 204, 21))
+        drawHudChip(canvas, engine.shopButtonRect, "SHOP", goldColor)
+
+        if (engine.state == EngineState.PLAYING) {
+            val pauseW = 26f * density
+            engine.pauseButtonRect.set(
+                engine.shopButtonRect.left - gap - pauseW,
+                topY,
+                engine.shopButtonRect.left - gap,
+                topY + pillH
+            )
+            drawHudChip(canvas, engine.pauseButtonRect, "||", Color.argb(215, 226, 232, 240))
+        } else {
+            engine.pauseButtonRect.setEmpty()
+        }
     }
 
     private fun drawHudChip(canvas: Canvas, rect: RectF, label: String, textColor: Int) {
-        fillPaint.color = Color.argb(195, 17, 24, 39)
-        canvas.drawRoundRect(rect, 8f * density, 8f * density, fillPaint)
-        strokePaint.color = withAlpha(textColor, 120)
-        strokePaint.strokeWidth = 1.2f * density
-        canvas.drawRoundRect(rect, 8f * density, 8f * density, strokePaint)
+        val pillRadius = rect.height() * 0.5f
+        fillPaint.color = Color.argb(205, 17, 22, 37)
+        canvas.drawRoundRect(rect, pillRadius, pillRadius, fillPaint)
+        strokePaint.color = withAlpha(textColor, 165)
+        strokePaint.strokeWidth = 1.1f * density
+        canvas.drawRoundRect(rect, pillRadius, pillRadius, strokePaint)
 
         monoPaint.textAlign = Paint.Align.CENTER
-        monoPaint.textSize = 10.5f * density
+        monoPaint.textSize = 9.5f * density
         monoPaint.color = textColor
-        canvas.drawText(label, rect.centerX(), rect.centerY() + 3.8f * density, monoPaint)
+        canvas.drawText(label, rect.centerX(), rect.centerY() + 3.4f * density, monoPaint)
     }
 
     private fun drawGameOverOverlay(canvas: Canvas, w: Float, h: Float) {
-        fillPaint.color = Color.argb(220, 7, 9, 19)
+        fillPaint.color = Color.argb(224, 9, 12, 20)
         canvas.drawRect(0f, 0f, w, h, fillPaint)
 
         val cx = w * 0.5f
@@ -547,31 +840,31 @@ class GameView(
 
         textPaint.textAlign = Paint.Align.CENTER
         textPaint.textSize = 22f * density
-        textPaint.color = Color.rgb(255, 59, 92)
-        canvas.drawText(engine.gameOverReason, cx, h * 0.21f, textPaint)
+        textPaint.color = hazardColor
+        canvas.drawText(engine.gameOverReason, cx, h * 0.19f, textPaint)
 
         monoPaint.textAlign = Paint.Align.CENTER
-        monoPaint.textSize = 48f * density
+        monoPaint.textSize = 46f * density
         monoPaint.color = Color.WHITE
-        canvas.drawText(engine.score.toString(), cx, h * 0.29f, monoPaint)
+        canvas.drawText(engine.score.toString(), cx, h * 0.27f, monoPaint)
 
         monoPaint.textSize = 12.5f * density
-        monoPaint.color = Color.rgb(250, 204, 21)
+        monoPaint.color = goldColor
         canvas.drawText(
             "BEST ${engine.highScore} · +${engine.runCoins} COINS · RUN #${engine.runCount}",
             cx,
-            h * 0.335f,
+            h * 0.315f,
             monoPaint
         )
 
-        val btnW = min(w * 0.78f, 290f * density)
-        val btnH = 48f * density
-        val gap = 12f * density
-        var y = h * 0.39f
+        val btnW = min(w * 0.78f, 294f * density)
+        val btnH = 46f * density
+        val gap = 11f * density
+        var y = h * 0.365f
 
         // Instant 1-tap PLAY AGAIN
         engine.playAgainRect.set(cx - btnW * 0.5f, y, cx + btnW * 0.5f, y + btnH)
-        drawActionButton(canvas, engine.playAgainRect, "PLAY AGAIN", Color.rgb(34, 211, 238), bgColor, enabled = true)
+        drawPillButton(canvas, engine.playAgainRect, "PLAY AGAIN", cyanColor, cyanColor, bgColor, 14f)
         y += btnH + gap
 
         // Opt-In First-Death Revive
@@ -587,7 +880,7 @@ class GameView(
                 canvas,
                 engine.reviveAdRect,
                 reviveLabel,
-                Color.rgb(250, 204, 21),
+                goldColor,
                 bgColor,
                 enabled = rewardEnabled
             )
@@ -598,7 +891,7 @@ class GameView(
 
         // Opt-In 2x Coins
         if (!engine.coinsDoubledThisRun && engine.runCoins > 0) {
-            engine.doubleCoinsAdRect.set(cx - btnW * 0.5f, y, cx + btnW * 0.5f, y + 44f * density)
+            engine.doubleCoinsAdRect.set(cx - btnW * 0.5f, y, cx + btnW * 0.5f, y + 42f * density)
             val dblLabel = when {
                 vip -> "VIP 2X COINS (+${engine.runCoins})"
                 !online -> "2X COINS (OFFLINE)"
@@ -609,17 +902,17 @@ class GameView(
                 canvas,
                 engine.doubleCoinsAdRect,
                 dblLabel,
-                Color.rgb(52, 211, 153),
+                emeraldColor,
                 enabled = rewardEnabled
             )
-            y += 44f * density + gap
+            y += 42f * density + gap
         } else {
             engine.doubleCoinsAdRect.setEmpty()
         }
 
         // Opt-In Mythic Upgrade
         if (!engine.mythicArmedForNextRun) {
-            engine.mythicUpgradeGameOverRect.set(cx - btnW * 0.5f, y, cx + btnW * 0.5f, y + 44f * density)
+            engine.mythicUpgradeGameOverRect.set(cx - btnW * 0.5f, y, cx + btnW * 0.5f, y + 42f * density)
             val mythicLabel = when {
                 vip -> "VIP MYTHIC BOOST (NEXT RUN)"
                 !online -> "MYTHIC BOOST (OFFLINE)"
@@ -630,176 +923,44 @@ class GameView(
                 canvas,
                 engine.mythicUpgradeGameOverRect,
                 mythicLabel,
-                Color.rgb(232, 121, 249),
+                magentaColor,
                 enabled = rewardEnabled
             )
-            y += 44f * density + gap
+            y += 42f * density + gap
         } else {
             engine.mythicUpgradeGameOverRect.setEmpty()
         }
 
-        // Corner/bottom Shop entry on Game Over
-        engine.gameOverShopRect.set(cx - btnW * 0.5f, y, cx + btnW * 0.5f, y + 44f * density)
-        drawOutlineButton(canvas, engine.gameOverShopRect, "OPEN SHOP & VIP PASS", Color.rgb(250, 204, 21), enabled = true)
+        // Bottom row: SHOP & HOME side-by-side
+        val halfW = (btnW - 10f * density) * 0.5f
+        engine.gameOverShopRect.set(cx - btnW * 0.5f, y, cx - btnW * 0.5f + halfW, y + 44f * density)
+        drawOutlineButton(canvas, engine.gameOverShopRect, "SHOP & TRAILS", goldColor, enabled = true)
+
+        engine.gameOverHomeRect.set(cx - btnW * 0.5f + halfW + 10f * density, y, cx + btnW * 0.5f, y + 44f * density)
+        drawOutlineButton(canvas, engine.gameOverHomeRect, "HOME", cyanColor, enabled = true)
     }
 
-    private fun drawShopModal(canvas: Canvas, w: Float, h: Float) {
-        fillPaint.color = Color.argb(236, 7, 9, 19)
-        canvas.drawRect(0f, 0f, w, h, fillPaint)
-
-        val pad = 20f * density
-        val cardW = min(w - pad * 2f, 390f * density)
-        val left = (w - cardW) * 0.5f
-        val right = left + cardW
-        val online = engine.isOnline()
-        val vip = engine.isVip()
-
-        // Modal Header
-        textPaint.textAlign = Paint.Align.LEFT
-        textPaint.textSize = 22f * density
-        textPaint.color = Color.WHITE
-        canvas.drawText("LOOPSMITH SHOP", left, 56f * density, textPaint)
-
-        engine.shopCloseRect.set(right - 74f * density, 30f * density, right, 64f * density)
-        drawOutlineButton(canvas, engine.shopCloseRect, "CLOSE", Color.rgb(148, 163, 184), enabled = true)
-
-        monoPaint.textAlign = Paint.Align.LEFT
-        monoPaint.textSize = 12f * density
-        monoPaint.color = Color.rgb(250, 204, 21)
-        canvas.drawText(
-            "COINS: ${engine.totalCoins}  ·  SPARKS: ${engine.getSparks()}${if (!online) "  ·  OFFLINE" else ""}",
-            left,
-            82f * density,
-            monoPaint
-        )
-
-        var y = 104f * density
-        val gap = 12f * density
-
-        // 1. Founder's VIP Pass (Non-Consumable)
-        val vipHeight = 80f * density
-        engine.shopVipRect.set(left, y, right, y + vipHeight)
-        drawShopCard(
-            canvas = canvas,
-            rect = engine.shopVipRect,
-            title = "Founder's VIP Pass",
-            subtitle = "+25% Coins · Prismatic Trail · 0s Instant Rewards",
-            ctaText = when {
-                vip -> "OWNED"
-                !online -> "OFFLINE"
-                else -> engine.getPriceLabel(MonetizationManager.PRODUCT_VIP_FOUNDER, "$4.99")
-            },
-            accentColor = Color.rgb(250, 204, 21),
-            enabled = vip || online
-        )
-        y += vipHeight + gap
-
-        // 2. Consumable Currency Packs
-        val rowH = 62f * density
-        engine.shopSparks10Rect.set(left, y, right, y + rowH)
-        drawShopCard(
-            canvas = canvas,
-            rect = engine.shopSparks10Rect,
-            title = "10 Sparks Pack",
-            subtitle = "Instant Mythic upgrades & run boosts",
-            ctaText = if (online) engine.getPriceLabel(MonetizationManager.PRODUCT_SPARKS_10, "$0.99") else "OFFLINE",
-            accentColor = Color.rgb(232, 121, 249),
-            enabled = online
-        )
-        y += rowH + gap
-
-        engine.shopSparks50Rect.set(left, y, right, y + rowH)
-        drawShopCard(
-            canvas = canvas,
-            rect = engine.shopSparks50Rect,
-            title = "50 Sparks Bundle",
-            subtitle = "Best value Spark pack for endless runs",
-            ctaText = if (online) engine.getPriceLabel(MonetizationManager.PRODUCT_SPARKS_50, "$3.99") else "OFFLINE",
-            accentColor = Color.rgb(232, 121, 249),
-            enabled = online
-        )
-        y += rowH + gap
-
-        engine.shopCoins5000Rect.set(left, y, right, y + rowH)
-        drawShopCard(
-            canvas = canvas,
-            rect = engine.shopCoins5000Rect,
-            title = "5,000 Coins Vault",
-            subtitle = "Boost your permanent coin treasury",
-            ctaText = if (online) engine.getPriceLabel(MonetizationManager.PRODUCT_COINS_5000, "$1.99") else "OFFLINE",
-            accentColor = Color.rgb(34, 211, 238),
-            enabled = online
-        )
-        y += rowH + gap + 6f * density
-
-        // 3. Mythic Overdrive Activation (Sparks OR Opt-in Ad)
-        textPaint.textAlign = Paint.Align.LEFT
-        textPaint.textSize = 14f * density
-        textPaint.color = Color.WHITE
-        canvas.drawText("Mythic Overdrive (1.5x Score + 50% Fever)", left, y + 12f * density, textPaint)
-        y += 22f * density
-
-        val halfW = (cardW - 10f * density) * 0.5f
-        val btnH = 44f * density
-        engine.shopMythicSparksRect.set(left, y, left + halfW, y + btnH)
-        val hasSparks = engine.getSparks() >= 10
-        drawOutlineButton(
-            canvas,
-            engine.shopMythicSparksRect,
-            if (engine.mythicArmedForNextRun || engine.mythicActiveThisRun) "ARMED" else "10 SPARKS",
-            Color.rgb(232, 121, 249),
-            enabled = hasSparks && !engine.mythicArmedForNextRun && !engine.mythicActiveThisRun
-        )
-
-        engine.shopMythicAdRect.set(left + halfW + 10f * density, y, right, y + btnH)
-        val rewardReady = engine.isRewardedAvailable()
-        val adText = when {
-            engine.mythicArmedForNextRun || engine.mythicActiveThisRun -> "ARMED"
-            vip -> "VIP FREE (0s)"
-            !online -> "OFFLINE"
-            !rewardReady -> "LOADING AD"
-            else -> "WATCH AD"
-        }
-        drawActionButton(
-            canvas,
-            engine.shopMythicAdRect,
-            adText,
-            Color.rgb(232, 121, 249),
-            bgColor,
-            enabled = rewardReady && !engine.mythicArmedForNextRun && !engine.mythicActiveThisRun
-        )
-    }
-
-    private fun drawShopCard(
+    private fun drawPillButton(
         canvas: Canvas,
         rect: RectF,
-        title: String,
-        subtitle: String,
-        ctaText: String,
-        accentColor: Int,
-        enabled: Boolean
+        label: String,
+        fillColor: Int,
+        strokeColor: Int,
+        textColor: Int,
+        textSizeSp: Float
     ) {
-        val alphaFactor = if (enabled) 1f else 0.45f
-        fillPaint.color = Color.argb((215 * alphaFactor).toInt(), 16, 22, 34)
-        canvas.drawRoundRect(rect, 12f * density, 12f * density, fillPaint)
+        val radius = rect.height() * 0.5f
+        fillPaint.color = fillColor
+        canvas.drawRoundRect(rect, radius, radius, fillPaint)
 
-        strokePaint.color = withAlpha(accentColor, (145 * alphaFactor).toInt())
-        strokePaint.strokeWidth = 1.4f * density
-        canvas.drawRoundRect(rect, 12f * density, 12f * density, strokePaint)
+        strokePaint.color = strokeColor
+        strokePaint.strokeWidth = 1.8f * density
+        canvas.drawRoundRect(rect, radius, radius, strokePaint)
 
-        textPaint.textAlign = Paint.Align.LEFT
-        textPaint.textSize = 15f * density
-        textPaint.color = withAlpha(Color.WHITE, (255 * alphaFactor).toInt())
-        canvas.drawText(title, rect.left + 14f * density, rect.top + 26f * density, textPaint)
-
-        textPaint.textSize = 11f * density
-        textPaint.color = withAlpha(Color.rgb(148, 163, 184), (255 * alphaFactor).toInt())
-        canvas.drawText(subtitle, rect.left + 14f * density, rect.top + 46f * density, textPaint)
-
-        monoPaint.textAlign = Paint.Align.RIGHT
-        monoPaint.textSize = 13f * density
-        monoPaint.color = withAlpha(accentColor, (255 * alphaFactor).toInt())
-        canvas.drawText(ctaText, rect.right - 14f * density, rect.centerY() + 5f * density, monoPaint)
+        textPaint.textAlign = Paint.Align.CENTER
+        textPaint.textSize = textSizeSp * density
+        textPaint.color = textColor
+        canvas.drawText(label, rect.centerX(), rect.centerY() + (textSizeSp * 0.35f) * density, textPaint)
     }
 
     private fun drawActionButton(
@@ -826,34 +987,34 @@ class GameView(
         accent: Int,
         enabled: Boolean
     ) {
-        fillPaint.color = Color.argb(if (enabled) 200 else 110, 16, 22, 34)
+        fillPaint.color = Color.argb(if (enabled) 205 else 110, 17, 22, 37)
         canvas.drawRoundRect(rect, 11f * density, 11f * density, fillPaint)
 
-        strokePaint.color = withAlpha(accent, if (enabled) 160 else 65)
+        strokePaint.color = withAlpha(accent, if (enabled) 165 else 65)
         strokePaint.strokeWidth = 1.4f * density
         canvas.drawRoundRect(rect, 11f * density, 11f * density, strokePaint)
 
         textPaint.textAlign = Paint.Align.CENTER
-        textPaint.textSize = 12.5f * density
+        textPaint.textSize = 12f * density
         textPaint.color = withAlpha(Color.WHITE, if (enabled) 255 else 120)
-        canvas.drawText(label, rect.centerX(), rect.centerY() + 4.5f * density, textPaint)
+        canvas.drawText(label, rect.centerX(), rect.centerY() + 4.3f * density, textPaint)
     }
 
     private fun drawStatusToast(canvas: Canvas, w: Float, h: Float, message: String) {
-        val boxW = min(w * 0.86f, 320f * density)
+        val boxW = min(w * 0.88f, 336f * density)
         val boxH = 38f * density
         val left = (w - boxW) * 0.5f
-        val top = h - 64f * density
+        val top = h - 62f * density
         reusableRect.set(left, top, left + boxW, top + boxH)
 
-        fillPaint.color = Color.argb(238, 16, 22, 34)
+        fillPaint.color = Color.argb(242, 17, 22, 37)
         canvas.drawRoundRect(reusableRect, 10f * density, 10f * density, fillPaint)
-        strokePaint.color = Color.rgb(34, 211, 238)
+        strokePaint.color = cyanColor
         strokePaint.strokeWidth = 1.2f * density
         canvas.drawRoundRect(reusableRect, 10f * density, 10f * density, strokePaint)
 
         textPaint.textAlign = Paint.Align.CENTER
-        textPaint.textSize = 12.5f * density
+        textPaint.textSize = 12f * density
         textPaint.color = Color.WHITE
         canvas.drawText(message, w * 0.5f, reusableRect.centerY() + 4.2f * density, textPaint)
     }
@@ -873,7 +1034,7 @@ class GameView(
                 return true
             }
             MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                engine.onTouchEnd()
+                engine.onTouchEnd(event.x, event.y)
                 return true
             }
         }

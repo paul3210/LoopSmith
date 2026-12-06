@@ -14,20 +14,76 @@ import kotlin.math.sin
 import kotlin.random.Random
 
 enum class EngineState {
+    HOME,
     PLAYING,
-    GAME_OVER
+    PAUSED,
+    GAME_OVER,
+    SHOP
 }
 
-enum class NodeType(val basePoints: Int, val coinReward: Int, val radiusDp: Float) {
-    CYAN(basePoints = 100, coinReward = 1, radiusDp = 12f),
-    GOLD(basePoints = 350, coinReward = 4, radiusDp = 14f),
-    MAGENTA_PULSE(basePoints = 200, coinReward = 2, radiusDp = 15f),
-    RED_HAZARD(basePoints = 0, coinReward = 0, radiusDp = 14f)
+enum class NodeType(
+    val basePoints: Int,
+    val coinReward: Int,
+    val radiusDp: Float,
+    val hitRadiusDp: Float
+) {
+    CYAN(basePoints = 100, coinReward = 1, radiusDp = 10.5f, hitRadiusDp = 22f),
+    GOLD(basePoints = 350, coinReward = 4, radiusDp = 11.2f, hitRadiusDp = 23f),
+    MAGENTA_PULSE(basePoints = 200, coinReward = 2, radiusDp = 11.5f, hitRadiusDp = 24f),
+    RED_HAZARD(basePoints = 0, coinReward = 0, radiusDp = 11.2f, hitRadiusDp = 11.2f)
 }
 
 enum class TempoWave {
     ESCALATING_HAZARDS,
     GOLD_RUSH
+}
+
+enum class TrailGlow(
+    val id: String,
+    val displayName: String,
+    val coinCost: Int,
+    val previewColor: Int,
+    val secondaryColor: Int
+) {
+    CYBER_CYAN(
+        id = "cyber_cyan",
+        displayName = "Cyber Cyan",
+        coinCost = 0,
+        previewColor = Color.rgb(0, 240, 255),
+        secondaryColor = Color.rgb(255, 255, 255)
+    ),
+    SOLAR_FLARE_GOLD(
+        id = "solar_flare_gold",
+        displayName = "Solar Flare Gold",
+        coinCost = 400,
+        previewColor = Color.rgb(255, 184, 0),
+        secondaryColor = Color.rgb(255, 107, 0)
+    ),
+    VOID_PULSE(
+        id = "void_pulse",
+        displayName = "Void Pulse",
+        coinCost = 800,
+        previewColor = Color.rgb(232, 121, 249),
+        secondaryColor = Color.rgb(124, 58, 237)
+    ),
+    EMERALD_MATRIX(
+        id = "emerald_matrix",
+        displayName = "Emerald Matrix",
+        coinCost = 1200,
+        previewColor = Color.rgb(52, 211, 153),
+        secondaryColor = Color.rgb(0, 240, 255)
+    );
+
+    companion object {
+        fun fromId(id: String?): TrailGlow {
+            return when (id) {
+                "electric_cyan" -> CYBER_CYAN
+                "solar_gold", "prismatic" -> SOLAR_FLARE_GOLD
+                "plasma_magenta" -> VOID_PULSE
+                else -> entries.firstOrNull { it.id == id } ?: CYBER_CYAN
+            }
+        }
+    }
 }
 
 data class Point2D(var x: Float, var y: Float) {
@@ -47,7 +103,8 @@ data class GameNode(
     val pos: Point2D,
     var vel: Point2D,
     var type: NodeType,
-    val radius: Float,
+    var radius: Float,
+    var hitRadius: Float,
     var phase: Float,
     var rotation: Float = 0f,
     var spawnGraceTimer: Float = 0.65f
@@ -128,18 +185,48 @@ class LoopEngine(
         private set
     var runCount: Int = prefs.getInt(KEY_RUN_COUNT, 0)
         private set
+    var hasSeenTutorial: Boolean = prefs.getBoolean(KEY_HAS_SEEN_TUTORIAL, false)
+        private set
+
+    private val unlockedTrails: MutableSet<String> = HashSet<String>().apply {
+        add(TrailGlow.CYBER_CYAN.id)
+        prefs.getStringSet(KEY_UNLOCKED_TRAILS, emptySet())?.forEach { savedId ->
+            add(TrailGlow.fromId(savedId).id)
+        }
+    }
+    var equippedTrail: TrailGlow = TrailGlow.fromId(prefs.getString(KEY_EQUIPPED_TRAIL, null))
+        private set
+    private var hasExplicitTrailChoice: Boolean = prefs.getBoolean(KEY_EXPLICIT_TRAIL_CHOICE, false)
+
+    // Armory Upgrade levels (0..5)
+    private val upgradeLevels = IntArray(ArmoryUpgrade.entries.size) { idx ->
+        val upg = ArmoryUpgrade.entries[idx]
+        prefs.getInt(KEY_UPGRADE_PREFIX + upg.id, 0).coerceIn(0, ArmoryUpgrade.MAX_LEVEL)
+    }
 
     // Live arena dimensions
     private var width = 0f
     private var height = 0f
     private var nextNodeId = 1L
 
-    // Game & Shop modal state
-    var state: EngineState = EngineState.PLAYING
+    // Game & Shop screen state
+    var state: EngineState = EngineState.HOME
         private set
-    var isShopOpen: Boolean = false
-        private set
+    private var previousStateBeforeShop: EngineState = EngineState.HOME
+    val isShopOpen: Boolean
+        get() = state == EngineState.SHOP
+    val shopScreen = ShopScreen(density, soundManager, hapticManager)
     var gameOverReason: String = ""
+        private set
+
+    // Conditional Ghost-Loop Tutorial state
+    var isTutorialActive: Boolean = false
+        private set
+    var tutorialOverlayAlpha: Float = 0f
+        private set
+    var tutorialTargetCenter: Point2D = Point2D(0f, 0f)
+        private set
+    var tutorialTargetRadius: Float = 86f * density
         private set
 
     var score: Int = 0
@@ -150,6 +237,8 @@ class LoopEngine(
         private set
     var comboTimer: Float = 0f
     val comboWindowSec: Float = 4.0f
+    var shieldCharges: Int = 0
+        private set
 
     // Overload & Fever
     var overloadProgress: Float = 0f
@@ -175,7 +264,7 @@ class LoopEngine(
         private set
     var currentWave: TempoWave = TempoWave.ESCALATING_HAZARDS
         private set
-    var waveTimeRemaining: Float = 45f
+    var waveTimeRemaining: Float = ESCALATING_WAVE_SEC
         private set
     private var cycleElapsedSec = 0f
 
@@ -194,23 +283,27 @@ class LoopEngine(
         private set
     private var statusToastTimer = 0f
 
-    // Interactive touch bounds
-    val playAgainRect = RectF()
+    // Interactive HUD & Home touch bounds
     val muteButtonRect = RectF()
+    val pauseButtonRect = RectF()
     val shopButtonRect = RectF()
+
+    val homePlayRect = RectF()
+    val homeShopRect = RectF()
+    val homeHowToPlayRect = RectF()
+
+    // Pause overlay touch bounds
+    val pauseResumeRect = RectF()
+    val pausePlayAgainRect = RectF()
+    val pauseHomeRect = RectF()
+
+    // Game Over touch bounds
+    val playAgainRect = RectF()
+    val gameOverHomeRect = RectF()
     val reviveAdRect = RectF()
     val doubleCoinsAdRect = RectF()
     val mythicUpgradeGameOverRect = RectF()
     val gameOverShopRect = RectF()
-
-    // Shop modal bounds
-    val shopCloseRect = RectF()
-    val shopVipRect = RectF()
-    val shopSparks10Rect = RectF()
-    val shopSparks50Rect = RectF()
-    val shopCoins5000Rect = RectF()
-    val shopMythicSparksRect = RectF()
-    val shopMythicAdRect = RectF()
 
     // Entities & FX
     val lassoPath = ArrayList<Point2D>(256)
@@ -239,8 +332,31 @@ class LoopEngine(
 
     fun isRewardedAvailable(): Boolean = monetizationManager.isRewardedActionAvailable()
 
+    fun getBillingStatusLabel(): String = monetizationManager.getBillingStatusLabel()
+
     fun getPriceLabel(productId: String, fallback: String): String =
         monetizationManager.getFormattedPrice(productId, fallback)
+
+    fun getUpgradeLevel(upgrade: ArmoryUpgrade): Int = synchronized(lock) {
+        upgradeLevels[upgrade.ordinal]
+    }
+
+    fun isTrailUnlocked(trail: TrailGlow): Boolean = synchronized(lock) {
+        trail.coinCost == 0 ||
+            unlockedTrails.contains(trail.id) ||
+            (trail == TrailGlow.SOLAR_FLARE_GOLD && monetizationManager.isVip())
+    }
+
+    fun getEffectiveEquippedTrail(): TrailGlow = synchronized(lock) {
+        if (monetizationManager.isVip() && !hasExplicitTrailChoice) {
+            TrailGlow.SOLAR_FLARE_GOLD
+        } else {
+            equippedTrail
+        }
+    }
+
+    fun isUsingGoldStarTrail(): Boolean =
+        getEffectiveEquippedTrail() == TrailGlow.SOLAR_FLARE_GOLD || monetizationManager.isVip()
 
     fun showToast(message: String) {
         synchronized(lock) {
@@ -257,32 +373,85 @@ class LoopEngine(
         }
     }
 
+    private fun computeVisualRadius(type: NodeType): Float {
+        if (width <= 0f) return type.radiusDp * density
+        val cellW = width / 6f
+        val cellRatio = when (type) {
+            NodeType.CYAN -> 0.19f
+            NodeType.GOLD -> 0.20f
+            NodeType.MAGENTA_PULSE -> 0.205f
+            NodeType.RED_HAZARD -> 0.20f
+        }
+        return min(type.radiusDp * density, cellW * cellRatio)
+    }
+
+    private fun computeHitRadius(type: NodeType, visualRadius: Float): Float {
+        return if (type == NodeType.RED_HAZARD) {
+            visualRadius
+        } else {
+            max(type.hitRadiusDp * density, visualRadius * 1.65f)
+        }
+    }
+
     fun setArenaSize(w: Float, h: Float) {
         synchronized(lock) {
             val firstInit = (width <= 0f || height <= 0f) && w > 0f && h > 0f
             width = w
             height = h
             if (firstInit) {
-                startNewRunInternal()
+                initHomeShowcaseInternal()
+            } else if (w > 0f) {
+                for (node in nodes) {
+                    val vr = computeVisualRadius(node.type)
+                    node.radius = vr
+                    node.hitRadius = computeHitRadius(node.type, vr)
+                }
             }
         }
     }
 
-    fun startNewRun() {
+    fun startNewRun(forceTutorial: Boolean = false) {
         synchronized(lock) {
-            startNewRunInternal()
+            startNewRunInternal(forceTutorial)
         }
     }
 
-    private fun startNewRunInternal() {
+    private fun initHomeShowcaseInternal() {
+        state = EngineState.HOME
+        previousStateBeforeShop = EngineState.HOME
+        isTutorialActive = false
+        tutorialOverlayAlpha = 0f
+        isDrawing = false
+        lassoPath.clear()
+        nodes.clear()
+        particles.clear()
+        callouts.clear()
+        shockwaves.clear()
+        zapArcs.clear()
+        loopFlashes.clear()
+        grazedHazardIds.clear()
+        overloadProgress = 0f
+        feverProgress = 0f
+        feverTimeRemaining = 0f
+        combo = 1
+        shieldCharges = 0
+
+        if (width > 0f && height > 0f) {
+            repeat(7) { spawnStandardOrBonusNode() }
+            repeat(3) { spawnHazardNode() }
+        }
+    }
+
+    private fun startNewRunInternal(forceTutorial: Boolean = false) {
         state = EngineState.PLAYING
-        isShopOpen = false
+        previousStateBeforeShop = EngineState.PLAYING
         gameOverReason = ""
         score = 0
         runCoins = 0
         combo = 1
         comboTimer = 0f
         overloadProgress = 0f
+        shieldCharges = if (upgradeLevels[ArmoryUpgrade.SHIELD_MATRIX.ordinal] > 0) 1 else 0
         reviveUsedThisRun = false
         coinsDoubledThisRun = false
 
@@ -310,15 +479,23 @@ class LoopEngine(
         grazedHazardIds.clear()
         isDrawing = false
         trailTickCount = 0
-        nodeSpawnTimer = 0.25f
-        hazardSpawnTimer = 1.2f
+        nodeSpawnTimer = 0.35f
+        hazardSpawnTimer = 1.4f
 
         runCount += 1
         prefs.edit().putInt(KEY_RUN_COUNT, runCount).apply()
 
+        val shouldShowTutorial = forceTutorial || !hasSeenTutorial
+        isTutorialActive = shouldShowTutorial
+        tutorialOverlayAlpha = if (shouldShowTutorial) 1f else 0f
+
         if (width > 0f && height > 0f) {
-            repeat(6) { spawnStandardOrBonusNode() }
-            repeat(2) { spawnHazardNode() }
+            if (shouldShowTutorial) {
+                setupTutorialArenaNodes()
+            } else {
+                repeat(6) { spawnStandardOrBonusNode() }
+                repeat(2) { spawnHazardNode() }
+            }
             if (mythicActiveThisRun) {
                 callouts.add(
                     FloatingCallout(
@@ -336,17 +513,100 @@ class LoopEngine(
         }
     }
 
+    private fun setupTutorialArenaNodes() {
+        val cx = width * 0.5f
+        val cy = height * 0.54f
+        val cellW = width / 6f
+        tutorialTargetCenter = Point2D(cx, cy)
+        tutorialTargetRadius = max(72f * density, cellW * 1.35f)
+
+        val cyanR = computeVisualRadius(NodeType.CYAN)
+        val goldR = computeVisualRadius(NodeType.GOLD)
+        val hazardR = computeVisualRadius(NodeType.RED_HAZARD)
+
+        // Two primary cyan/gold target nodes circled by the dotted ghost loop
+        nodes.add(
+            GameNode(
+                id = nextNodeId++,
+                pos = Point2D(cx - cellW * 0.52f, cy - cellW * 0.14f),
+                vel = Point2D(10f * density, 6f * density),
+                type = NodeType.CYAN,
+                radius = cyanR,
+                hitRadius = computeHitRadius(NodeType.CYAN, cyanR),
+                phase = 0.2f,
+                spawnGraceTimer = 0f
+            )
+        )
+        nodes.add(
+            GameNode(
+                id = nextNodeId++,
+                pos = Point2D(cx + cellW * 0.52f, cy + cellW * 0.14f),
+                vel = Point2D(-10f * density, -6f * density),
+                type = NodeType.GOLD,
+                radius = goldR,
+                hitRadius = computeHitRadius(NodeType.GOLD, goldR),
+                phase = 1.8f,
+                spawnGraceTimer = 0f
+            )
+        )
+
+        repeat(4) { spawnStandardOrBonusNode() }
+
+        // Frozen red hazards positioned cleanly away from the center tutorial ring
+        val leftX = max(36f * density, cx - cellW * 1.9f)
+        val rightX = min(width - 36f * density, cx + cellW * 1.9f)
+        val topY = max(112f * density, cy - cellW * 2.1f)
+        val botY = min(height - 64f * density, cy + cellW * 2.1f)
+
+        nodes.add(
+            GameNode(
+                id = nextNodeId++,
+                pos = Point2D(leftX, topY),
+                vel = Point2D(76f * density, 54f * density),
+                type = NodeType.RED_HAZARD,
+                radius = hazardR,
+                hitRadius = computeHitRadius(NodeType.RED_HAZARD, hazardR),
+                phase = 0.5f,
+                spawnGraceTimer = 0f
+            )
+        )
+        nodes.add(
+            GameNode(
+                id = nextNodeId++,
+                pos = Point2D(rightX, botY),
+                vel = Point2D(-72f * density, -58f * density),
+                type = NodeType.RED_HAZARD,
+                radius = hazardR,
+                hitRadius = computeHitRadius(NodeType.RED_HAZARD, hazardR),
+                phase = 2.4f,
+                spawnGraceTimer = 0f
+            )
+        )
+    }
+
     fun handleBackPressed(): Boolean {
         synchronized(lock) {
-            if (isShopOpen) {
-                isShopOpen = false
-                return true
+            return when (state) {
+                EngineState.SHOP -> {
+                    closeShopInternal()
+                    true
+                }
+                EngineState.PLAYING -> {
+                    state = EngineState.PAUSED
+                    isDrawing = false
+                    lassoPath.clear()
+                    true
+                }
+                EngineState.PAUSED -> {
+                    state = EngineState.PLAYING
+                    true
+                }
+                EngineState.GAME_OVER -> {
+                    initHomeShowcaseInternal()
+                    true
+                }
+                EngineState.HOME -> false
             }
-            if (state == EngineState.GAME_OVER) {
-                startNewRunInternal()
-                return true
-            }
-            return false
         }
     }
 
@@ -358,6 +618,15 @@ class LoopEngine(
             if (statusToastTimer > 0f) {
                 statusToastTimer -= dt
                 if (statusToastTimer <= 0f) statusToast = null
+            }
+
+            if (state == EngineState.SHOP) {
+                shopScreen.update(dt, totalCoins)
+                return
+            }
+
+            if (!isTutorialActive && tutorialOverlayAlpha > 0f) {
+                tutorialOverlayAlpha = max(0f, tutorialOverlayAlpha - dt * 3.0f)
             }
 
             if (shakeAmplitude > 0.1f) {
@@ -372,126 +641,117 @@ class LoopEngine(
 
             updateVisualFX(dt)
 
-            if (state != EngineState.PLAYING || isShopOpen) return
+            // Ambient live background animation on HOME screen
+            if (state == EngineState.HOME) {
+                stepNodePhysics(dt, speedScale = 0.65f, freezeHazards = false)
+                return
+            }
+
+            if (state != EngineState.PLAYING) return
 
             if (hitStopTimer > 0f) {
                 hitStopTimer = max(0f, hitStopTimer - dt)
                 return
             }
 
-            if (combo > 1) {
-                comboTimer -= dt
-                if (comboTimer <= 0f) {
-                    combo = 1
-                    comboTimer = 0f
+            if (!isTutorialActive) {
+                if (combo > 1) {
+                    comboTimer -= dt
+                    if (comboTimer <= 0f) {
+                        combo = 1
+                        comboTimer = 0f
+                    }
                 }
-            }
 
-            if (feverTimeRemaining > 0f) {
-                feverTimeRemaining = max(0f, feverTimeRemaining - dt)
-                feverProgress = (feverTimeRemaining / feverDurationSec).coerceIn(0f, 1f)
-            }
+                if (feverTimeRemaining > 0f) {
+                    feverTimeRemaining = max(0f, feverTimeRemaining - dt)
+                    feverProgress = (feverTimeRemaining / feverDurationSec).coerceIn(0f, 1f)
+                }
 
-            cycleElapsedSec += dt
-            if (cycleElapsedSec >= FULL_CYCLE_SEC) {
-                cycleElapsedSec -= FULL_CYCLE_SEC
-                waveNumber += 1
-            }
+                cycleElapsedSec += dt
+                if (cycleElapsedSec >= FULL_CYCLE_SEC) {
+                    cycleElapsedSec -= FULL_CYCLE_SEC
+                    waveNumber += 1
+                }
 
-            val prevWave = currentWave
-            if (cycleElapsedSec < ESCALATING_WAVE_SEC) {
-                currentWave = TempoWave.ESCALATING_HAZARDS
-                waveTimeRemaining = ESCALATING_WAVE_SEC - cycleElapsedSec
-            } else {
-                currentWave = TempoWave.GOLD_RUSH
-                waveTimeRemaining = FULL_CYCLE_SEC - cycleElapsedSec
-            }
-
-            if (prevWave != currentWave) {
-                if (currentWave == TempoWave.GOLD_RUSH) {
-                    convertHazardsToGold(announce = "GOLD RUSH · 15s")
+                val prevWave = currentWave
+                if (cycleElapsedSec < ESCALATING_WAVE_SEC) {
+                    currentWave = TempoWave.ESCALATING_HAZARDS
+                    waveTimeRemaining = ESCALATING_WAVE_SEC - cycleElapsedSec
                 } else {
-                    callouts.add(
-                        FloatingCallout(
-                            text = "WAVE $waveNumber",
-                            x = width * 0.5f,
-                            y = height * 0.30f,
-                            vy = -28f * density,
-                            color = Color.rgb(34, 211, 238),
-                            life = 1.2f,
-                            maxLife = 1.2f,
-                            scale = 1.35f
+                    currentWave = TempoWave.GOLD_RUSH
+                    waveTimeRemaining = FULL_CYCLE_SEC - cycleElapsedSec
+                }
+
+                if (prevWave != currentWave) {
+                    if (currentWave == TempoWave.GOLD_RUSH) {
+                        convertHazardsToGold(announce = "GOLD RUSH · 15s")
+                    } else {
+                        callouts.add(
+                            FloatingCallout(
+                                text = "WAVE $waveNumber",
+                                x = width * 0.5f,
+                                y = height * 0.30f,
+                                vy = -28f * density,
+                                color = Color.rgb(0, 240, 255),
+                                life = 1.2f,
+                                maxLife = 1.2f,
+                                scale = 1.35f
+                            )
                         )
+                    }
+                }
+
+                val nonHazardCount = nodes.count { it.type != NodeType.RED_HAZARD }
+                val hazardCount = nodes.size - nonHazardCount
+                val maxNonHazards = 16
+
+                nodeSpawnTimer -= dt
+                if (nodeSpawnTimer <= 0f && nonHazardCount < maxNonHazards) {
+                    spawnStandardOrBonusNode()
+                    nodeSpawnTimer = if (currentWave == TempoWave.GOLD_RUSH) {
+                        0.34f
+                    } else {
+                        max(0.45f, 0.95f - waveNumber * 0.05f)
+                    }
+                }
+
+                if (currentWave == TempoWave.ESCALATING_HAZARDS && feverTimeRemaining <= 0f) {
+                    val hazardCap = min(9, 2 + waveNumber + (cycleElapsedSec / 14f).toInt())
+                    hazardSpawnTimer -= dt
+                    if (hazardSpawnTimer <= 0f && hazardCount < hazardCap) {
+                        spawnHazardNode()
+                        hazardSpawnTimer = max(1.1f, 3.0f - waveNumber * 0.18f)
+                    }
+                }
+
+                val crowdThreshold = 7
+                if (nonHazardCount > crowdThreshold) {
+                    val excess = nonHazardCount - crowdThreshold
+                    val shieldFactor = max(
+                        0.45f,
+                        1f - upgradeLevels[ArmoryUpgrade.SHIELD_MATRIX.ordinal] * 0.08f
                     )
-                }
-            }
-
-            val nonHazardCount = nodes.count { it.type != NodeType.RED_HAZARD }
-            val hazardCount = nodes.size - nonHazardCount
-            val maxNonHazards = 16
-
-            nodeSpawnTimer -= dt
-            if (nodeSpawnTimer <= 0f && nonHazardCount < maxNonHazards) {
-                spawnStandardOrBonusNode()
-                nodeSpawnTimer = if (currentWave == TempoWave.GOLD_RUSH) {
-                    0.34f
+                    val fillRate = (0.014f + excess * 0.011f) * shieldFactor
+                    overloadProgress = (overloadProgress + fillRate * dt).coerceAtMost(1f)
                 } else {
-                    max(0.45f, 0.95f - waveNumber * 0.05f)
+                    overloadProgress = max(0f, overloadProgress - 0.025f * dt)
+                }
+
+                if (overloadProgress >= 1f) {
+                    triggerGameOver("ARENA OVERLOAD")
+                    return
                 }
             }
 
-            if (currentWave == TempoWave.ESCALATING_HAZARDS && feverTimeRemaining <= 0f) {
-                val hazardCap = min(9, 2 + waveNumber + (cycleElapsedSec / 14f).toInt())
-                hazardSpawnTimer -= dt
-                if (hazardSpawnTimer <= 0f && hazardCount < hazardCap) {
-                    spawnHazardNode()
-                    hazardSpawnTimer = max(1.1f, 3.0f - waveNumber * 0.18f)
-                }
-            }
-
-            val crowdThreshold = 7
-            if (nonHazardCount > crowdThreshold) {
-                val excess = nonHazardCount - crowdThreshold
-                val fillRate = 0.014f + excess * 0.011f
-                overloadProgress = (overloadProgress + fillRate * dt).coerceAtMost(1f)
+            val speedScale = if (isTutorialActive) {
+                0.35f
+            } else if (currentWave == TempoWave.GOLD_RUSH) {
+                1.15f
             } else {
-                overloadProgress = max(0f, overloadProgress - 0.025f * dt)
+                1f + (waveNumber - 1) * 0.08f
             }
-
-            if (overloadProgress >= 1f) {
-                triggerGameOver("ARENA OVERLOAD")
-                return
-            }
-
-            val marginX = 28f * density
-            val marginTop = 94f * density
-            val marginBot = 34f * density
-            val speedScale = if (currentWave == TempoWave.GOLD_RUSH) 1.15f else 1f + (waveNumber - 1) * 0.08f
-
-            for (node in nodes) {
-                if (node.spawnGraceTimer > 0f) {
-                    node.spawnGraceTimer = max(0f, node.spawnGraceTimer - dt)
-                }
-                node.pos.x += node.vel.x * dt * speedScale
-                node.pos.y += node.vel.y * dt * speedScale
-                node.rotation = (node.rotation + 75f * dt) % 360f
-
-                if (node.pos.x < marginX + node.radius) {
-                    node.pos.x = marginX + node.radius
-                    node.vel.x = abs(node.vel.x)
-                } else if (node.pos.x > width - marginX - node.radius) {
-                    node.pos.x = width - marginX - node.radius
-                    node.vel.x = -abs(node.vel.x)
-                }
-
-                if (node.pos.y < marginTop + node.radius) {
-                    node.pos.y = marginTop + node.radius
-                    node.vel.y = abs(node.vel.y)
-                } else if (node.pos.y > height - marginBot - node.radius) {
-                    node.pos.y = height - marginBot - node.radius
-                    node.vel.y = -abs(node.vel.y)
-                }
-            }
+            stepNodePhysics(dt, speedScale = speedScale, freezeHazards = isTutorialActive)
 
             if (isDrawing && lassoPath.isNotEmpty()) {
                 checkActiveLassoHazards()
@@ -499,10 +759,45 @@ class LoopEngine(
         }
     }
 
+    private fun stepNodePhysics(dt: Float, speedScale: Float, freezeHazards: Boolean) {
+        val marginX = 16f * density
+        val marginTop = 76f * density
+        val marginBot = 24f * density
+
+        for (node in nodes) {
+            if (node.spawnGraceTimer > 0f) {
+                node.spawnGraceTimer = max(0f, node.spawnGraceTimer - dt)
+            }
+            if (freezeHazards && node.type == NodeType.RED_HAZARD) {
+                continue
+            }
+
+            node.pos.x += node.vel.x * dt * speedScale
+            node.pos.y += node.vel.y * dt * speedScale
+            node.rotation = (node.rotation + 75f * dt) % 360f
+
+            if (node.pos.x < marginX + node.radius) {
+                node.pos.x = marginX + node.radius
+                node.vel.x = abs(node.vel.x)
+            } else if (node.pos.x > width - marginX - node.radius) {
+                node.pos.x = width - marginX - node.radius
+                node.vel.x = -abs(node.vel.x)
+            }
+
+            if (node.pos.y < marginTop + node.radius) {
+                node.pos.y = marginTop + node.radius
+                node.vel.y = abs(node.vel.y)
+            } else if (node.pos.y > height - marginBot - node.radius) {
+                node.pos.y = height - marginBot - node.radius
+                node.vel.y = -abs(node.vel.y)
+            }
+        }
+    }
+
     fun onTouchStart(x: Float, y: Float) {
         synchronized(lock) {
-            if (isShopOpen) {
-                handleShopTouch(x, y)
+            if (state == EngineState.SHOP) {
+                shopScreen.onTouchStart(x, y)
                 return
             }
 
@@ -512,16 +807,47 @@ class LoopEngine(
                 return
             }
 
-            if (shopButtonRect.contains(x, y)) {
-                isShopOpen = true
-                isDrawing = false
-                lassoPath.clear()
-                return
+            when (state) {
+                EngineState.HOME -> {
+                    if (shopButtonRect.contains(x, y)) {
+                        openShopInternal()
+                        return
+                    }
+                    handleHomeTouch(x, y)
+                    return
+                }
+                EngineState.PAUSED -> {
+                    handlePauseTouch(x, y)
+                    return
+                }
+                EngineState.GAME_OVER -> {
+                    if (shopButtonRect.contains(x, y)) {
+                        openShopInternal()
+                        return
+                    }
+                    handleGameOverTouch(x, y)
+                    return
+                }
+                EngineState.PLAYING -> {
+                    if (pauseButtonRect.contains(x, y)) {
+                        state = EngineState.PAUSED
+                        isDrawing = false
+                        lassoPath.clear()
+                        return
+                    }
+                    if (shopButtonRect.contains(x, y)) {
+                        openShopInternal()
+                        return
+                    }
+                }
+                EngineState.SHOP -> return
             }
 
-            if (state == EngineState.GAME_OVER) {
-                handleGameOverTouch(x, y)
-                return
+            // Dismiss tutorial the instant the player touches the arena to draw
+            if (isTutorialActive) {
+                isTutorialActive = false
+                hasSeenTutorial = true
+                prefs.edit().putBoolean(KEY_HAS_SEEN_TUTORIAL, true).apply()
             }
 
             isDrawing = true
@@ -534,7 +860,12 @@ class LoopEngine(
 
     fun onTouchMove(x: Float, y: Float) {
         synchronized(lock) {
-            if (state != EngineState.PLAYING || isShopOpen || !isDrawing || lassoPath.isEmpty()) return
+            if (state == EngineState.SHOP) {
+                shopScreen.onTouchMove(x, y)
+                return
+            }
+
+            if (state != EngineState.PLAYING || !isDrawing || lassoPath.isEmpty()) return
 
             val pt = Point2D(x, y)
             val minSeg = 12f * density
@@ -573,18 +904,61 @@ class LoopEngine(
         }
     }
 
-    fun onTouchEnd() {
+    fun onTouchEnd(x: Float, y: Float) {
         synchronized(lock) {
+            if (state == EngineState.SHOP) {
+                shopScreen.onTouchEnd(x, y, this)
+                return
+            }
             isDrawing = false
             lassoPath.clear()
             grazedHazardIds.clear()
         }
     }
 
+    fun closeShop() {
+        synchronized(lock) {
+            closeShopInternal()
+        }
+    }
+
+    private fun openShopInternal() {
+        if (state != EngineState.SHOP) {
+            previousStateBeforeShop = state
+        }
+        state = EngineState.SHOP
+        isDrawing = false
+        lassoPath.clear()
+        shopScreen.onEnter(totalCoins)
+    }
+
+    private fun closeShopInternal() {
+        if (state == EngineState.SHOP) {
+            state = previousStateBeforeShop
+        }
+    }
+
+    private fun handleHomeTouch(x: Float, y: Float) {
+        when {
+            homePlayRect.contains(x, y) -> startNewRunInternal(forceTutorial = false)
+            homeShopRect.contains(x, y) -> openShopInternal()
+            homeHowToPlayRect.contains(x, y) -> startNewRunInternal(forceTutorial = true)
+        }
+    }
+
+    private fun handlePauseTouch(x: Float, y: Float) {
+        when {
+            pauseResumeRect.contains(x, y) -> state = EngineState.PLAYING
+            pausePlayAgainRect.contains(x, y) -> startNewRunInternal(forceTutorial = false)
+            pauseHomeRect.contains(x, y) -> initHomeShowcaseInternal()
+        }
+    }
+
     private fun handleGameOverTouch(x: Float, y: Float) {
         when {
-            playAgainRect.contains(x, y) -> startNewRunInternal()
-            gameOverShopRect.contains(x, y) -> isShopOpen = true
+            playAgainRect.contains(x, y) -> startNewRunInternal(forceTutorial = false)
+            gameOverHomeRect.contains(x, y) -> initHomeShowcaseInternal()
+            gameOverShopRect.contains(x, y) -> openShopInternal()
             !reviveUsedThisRun && !reviveAdRect.isEmpty && reviveAdRect.contains(x, y) -> {
                 monetizationHost.requestRewardedAction(RewardedActionType.REVIVE) {
                     grantReviveInternal()
@@ -603,41 +977,83 @@ class LoopEngine(
         }
     }
 
-    private fun handleShopTouch(x: Float, y: Float) {
-        when {
-            shopCloseRect.contains(x, y) -> {
-                isShopOpen = false
-            }
-            shopVipRect.contains(x, y) -> {
-                monetizationHost.requestPurchase(MonetizationManager.PRODUCT_VIP_FOUNDER)
-            }
-            shopSparks10Rect.contains(x, y) -> {
-                monetizationHost.requestPurchase(MonetizationManager.PRODUCT_SPARKS_10)
-            }
-            shopSparks50Rect.contains(x, y) -> {
-                monetizationHost.requestPurchase(MonetizationManager.PRODUCT_SPARKS_50)
-            }
-            shopCoins5000Rect.contains(x, y) -> {
-                monetizationHost.requestPurchase(MonetizationManager.PRODUCT_COINS_5000)
-            }
-            shopMythicSparksRect.contains(x, y) -> {
-                if (mythicArmedForNextRun || mythicActiveThisRun) {
-                    showToast("Mythic Overdrive already active")
-                } else if (monetizationManager.spendSparks(10)) {
-                    grantMythicUpgradeInternal()
-                } else {
-                    showToast("Need 10 Sparks")
-                }
-            }
-            shopMythicAdRect.contains(x, y) -> {
-                if (mythicArmedForNextRun || mythicActiveThisRun) {
-                    showToast("Mythic Overdrive already active")
-                } else {
-                    monetizationHost.requestRewardedAction(RewardedActionType.MYTHIC_UPGRADE) {
-                        grantMythicUpgradeInternal()
-                    }
-                }
-            }
+    fun purchaseArmoryUpgrade(upgrade: ArmoryUpgrade): Boolean {
+        val current = upgradeLevels[upgrade.ordinal]
+        if (current >= ArmoryUpgrade.MAX_LEVEL) {
+            showToast("${upgrade.title} already MAX!")
+            return false
+        }
+        val cost = upgrade.nextLevelCost(current)
+        if (totalCoins < cost) {
+            showToast("Need ${cost - totalCoins} more Coins")
+            return false
+        }
+        totalCoins -= cost
+        val nextLevel = current + 1
+        upgradeLevels[upgrade.ordinal] = nextLevel
+        prefs.edit()
+            .putInt(KEY_TOTAL_COINS, totalCoins)
+            .putInt(KEY_UPGRADE_PREFIX + upgrade.id, nextLevel)
+            .apply()
+
+        if (nextLevel == ArmoryUpgrade.MAX_LEVEL) {
+            soundManager.playFeverFanfare()
+        } else {
+            soundManager.playPopChime(combo = 3 + nextLevel, nodeCount = 2, isChainPulse = false)
+        }
+        hapticManager.vibrateLoopClosure()
+        showToast("${upgrade.title} LVL $nextLevel!")
+        return true
+    }
+
+    fun requestVipPurchaseFromArmory() {
+        monetizationHost.requestPurchase(MonetizationManager.PRODUCT_VIP_FOUNDER)
+    }
+
+    fun requestSupplyDropFromArmory() {
+        monetizationHost.requestRewardedAction(RewardedActionType.FREE_COINS_150) {
+            creditPurchasedCoins(150)
+            shopScreen.triggerSupplyDropRewardFX(150)
+            soundManager.playFeverFanfare()
+            hapticManager.vibrateLoopClosure()
+            showToast("+150 Supply Drop Coins!")
+        }
+    }
+
+    fun handleTrailPurchaseOrEquip(trail: TrailGlow): Boolean {
+        val unlocked = isTrailUnlocked(trail)
+        if (unlocked) {
+            equippedTrail = trail
+            hasExplicitTrailChoice = true
+            prefs.edit()
+                .putString(KEY_EQUIPPED_TRAIL, trail.id)
+                .putBoolean(KEY_EXPLICIT_TRAIL_CHOICE, true)
+                .apply()
+            soundManager.playPopChime(combo = 3, nodeCount = 2, isChainPulse = false)
+            hapticManager.vibrateGraze()
+            showToast("Equipped ${trail.displayName}")
+            return true
+        }
+
+        if (totalCoins >= trail.coinCost) {
+            totalCoins -= trail.coinCost
+            unlockedTrails.add(trail.id)
+            equippedTrail = trail
+            hasExplicitTrailChoice = true
+            prefs.edit()
+                .putInt(KEY_TOTAL_COINS, totalCoins)
+                .putStringSet(KEY_UNLOCKED_TRAILS, unlockedTrails.toSet())
+                .putString(KEY_EQUIPPED_TRAIL, trail.id)
+                .putBoolean(KEY_EXPLICIT_TRAIL_CHOICE, true)
+                .apply()
+            soundManager.playFeverFanfare()
+            hapticManager.vibrateLoopClosure()
+            showToast("Unlocked ${trail.displayName}!")
+            return true
+        } else {
+            val missing = trail.coinCost - totalCoins
+            showToast("Need $missing more Coins")
+            return false
         }
     }
 
@@ -654,8 +1070,11 @@ class LoopEngine(
             for (node in nodes) {
                 if (node.type == NodeType.RED_HAZARD) {
                     node.type = NodeType.GOLD
+                    val vr = computeVisualRadius(NodeType.GOLD)
+                    node.radius = vr
+                    node.hitRadius = computeHitRadius(NodeType.GOLD, vr)
                     node.spawnGraceTimer = 1.5f
-                    spawnBurst(node.pos.x, node.pos.y, Color.rgb(250, 204, 21), 12)
+                    spawnBurst(node.pos.x, node.pos.y, Color.rgb(255, 184, 0), 12)
                 }
             }
 
@@ -665,7 +1084,7 @@ class LoopEngine(
                     y = height * 0.5f,
                     radius = 12f,
                     maxRadius = width * 0.7f,
-                    color = Color.rgb(250, 204, 21),
+                    color = Color.rgb(255, 184, 0),
                     life = 0.5f,
                     maxLife = 0.5f
                 )
@@ -676,7 +1095,7 @@ class LoopEngine(
                     x = width * 0.5f,
                     y = height * 0.36f,
                     vy = -30f * density,
-                    color = Color.rgb(250, 204, 21),
+                    color = Color.rgb(255, 184, 0),
                     life = 1.1f,
                     maxLife = 1.1f,
                     scale = 1.3f
@@ -727,8 +1146,44 @@ class LoopEngine(
             if (node.type != NodeType.RED_HAZARD || node.spawnGraceTimer > 0f) continue
 
             val distSq = pointToSegmentDistanceSq(node.pos, segA, segB)
-            val hitRadius = node.radius + 3.5f * density
-            if (distSq <= hitRadius * hitRadius) {
+            val lethalRadius = node.radius + 2.5f * density
+            if (distSq <= lethalRadius * lethalRadius) {
+                if (shieldCharges > 0) {
+                    shieldCharges -= 1
+                    val shieldLvl = upgradeLevels[ArmoryUpgrade.SHIELD_MATRIX.ordinal]
+                    node.type = NodeType.GOLD
+                    val vr = computeVisualRadius(NodeType.GOLD)
+                    node.radius = vr
+                    node.hitRadius = computeHitRadius(NodeType.GOLD, vr)
+                    node.spawnGraceTimer = 1.2f + shieldLvl * 0.25f
+                    spawnBurst(node.pos.x, node.pos.y, Color.rgb(0, 240, 255), 22)
+                    shockwaves.add(
+                        ShockwaveFX(
+                            x = node.pos.x,
+                            y = node.pos.y,
+                            radius = 12f,
+                            maxRadius = 110f * density,
+                            color = Color.rgb(0, 240, 255),
+                            life = 0.42f,
+                            maxLife = 0.42f
+                        )
+                    )
+                    callouts.add(
+                        FloatingCallout(
+                            text = "SHIELD DEFLECT!",
+                            x = node.pos.x,
+                            y = node.pos.y - 16f * density,
+                            vy = -44f * density,
+                            color = Color.rgb(0, 240, 255),
+                            life = 0.95f,
+                            maxLife = 0.95f,
+                            scale = 1.15f
+                        )
+                    )
+                    soundManager.playFeverFanfare()
+                    hapticManager.vibrateLoopClosure()
+                    return false
+                }
                 spawnBurst(node.pos.x, node.pos.y, Color.rgb(255, 59, 92), 28)
                 triggerGameOver("HAZARD COLLISION")
                 return true
@@ -748,7 +1203,7 @@ class LoopEngine(
                         x = node.pos.x,
                         y = node.pos.y - 16f * density,
                         vy = -48f * density,
-                        color = Color.rgb(250, 204, 21),
+                        color = Color.rgb(255, 184, 0),
                         life = 0.85f,
                         maxLife = 0.85f,
                         scale = 1.05f
@@ -777,7 +1232,7 @@ class LoopEngine(
         val initiallyCaptured = ArrayList<GameNode>()
         for (i in nodes.size - 1 downTo 0) {
             val node = nodes[i]
-            if (node.type != NodeType.RED_HAZARD && isPointInPolygon(node.pos, polygon)) {
+            if (node.type != NodeType.RED_HAZARD && isNodeCapturedByPolygon(node.pos, node.hitRadius, polygon)) {
                 initiallyCaptured.add(node)
                 nodes.removeAt(i)
             }
@@ -801,7 +1256,8 @@ class LoopEngine(
         }
 
         var hadChainReaction = false
-        val zapRadiusDp = if (mythicActiveThisRun) 195f else 155f
+        val magnetLvl = upgradeLevels[ArmoryUpgrade.FEVER_MAGNET.ordinal]
+        val zapRadiusDp = (if (mythicActiveThisRun) 195f else 155f) + magnetLvl * 12f
         val zapRadiusSq = (zapRadiusDp * density) * (zapRadiusDp * density)
 
         while (pulseQueue.isNotEmpty()) {
@@ -844,12 +1300,16 @@ class LoopEngine(
         }
 
         val totalPopped = poppedAll.size
+        val comboMultLvl = upgradeLevels[ArmoryUpgrade.COMBO_MULTIPLIER.ordinal]
+        val coinSurgeLvl = upgradeLevels[ArmoryUpgrade.COIN_SURGE.ordinal]
         combo = (combo + totalPopped).coerceAtMost(30)
-        comboTimer = comboWindowSec
+        comboTimer = comboWindowSec + comboMultLvl * 0.5f
 
         val feverMultiplier = if (feverTimeRemaining > 0f) 2 else 1
         val mythicScoreMult = if (mythicActiveThisRun) 1.5f else 1f
+        val upgradeScoreMult = 1f + comboMultLvl * 0.10f
         val vipCoinMultiplier = if (monetizationManager.isVip()) 1.25f else 1f
+        val upgradeCoinMult = 1f + coinSurgeLvl * 0.15f
 
         var rawPoints = 0
         var baseCoins = 0
@@ -860,8 +1320,8 @@ class LoopEngine(
             spawnBurst(n.pos.x, n.pos.y, colorForNodeType(n.type), 16)
         }
 
-        val totalGain = (rawPoints * combo * feverMultiplier * mythicScoreMult).toInt()
-        val coinsEarned = ceil(baseCoins * feverMultiplier * vipCoinMultiplier).toInt()
+        val totalGain = (rawPoints * combo * feverMultiplier * mythicScoreMult * upgradeScoreMult).toInt()
+        val coinsEarned = ceil(baseCoins * feverMultiplier * vipCoinMultiplier * upgradeCoinMult).toInt()
 
         score += totalGain
         runCoins += coinsEarned
@@ -911,7 +1371,7 @@ class LoopEngine(
                 x = centroid.x,
                 y = centroid.y,
                 vy = -52f * density,
-                color = if (totalPopped >= 3) Color.rgb(250, 204, 21) else Color.WHITE,
+                color = if (totalPopped >= 3) Color.rgb(255, 184, 0) else Color.WHITE,
                 life = 0.92f,
                 maxLife = 0.92f,
                 scale = if (totalPopped >= 3) 1.22f else 1f
@@ -927,7 +1387,10 @@ class LoopEngine(
     }
 
     private fun addFeverCharge(delta: Float) {
-        feverProgress = (feverProgress + delta).coerceAtMost(1f)
+        val magnetBonus = 1f + upgradeLevels[ArmoryUpgrade.FEVER_MAGNET.ordinal] * 0.12f
+        val vipBonus = if (monetizationManager.isVip()) 2.0f else 1.0f
+        val scaledDelta = delta * magnetBonus * vipBonus
+        feverProgress = (feverProgress + scaledDelta).coerceAtMost(1f)
         if (feverProgress >= 1f) {
             feverTimeRemaining = feverDurationSec
             convertHazardsToGold(announce = "FEVER MODE · 8s")
@@ -940,7 +1403,10 @@ class LoopEngine(
         for (node in nodes) {
             if (node.type == NodeType.RED_HAZARD) {
                 node.type = NodeType.GOLD
-                spawnBurst(node.pos.x, node.pos.y, Color.rgb(250, 204, 21), 14)
+                val vr = computeVisualRadius(NodeType.GOLD)
+                node.radius = vr
+                node.hitRadius = computeHitRadius(NodeType.GOLD, vr)
+                spawnBurst(node.pos.x, node.pos.y, Color.rgb(255, 184, 0), 14)
             }
         }
         callouts.add(
@@ -949,7 +1415,7 @@ class LoopEngine(
                 x = width * 0.5f,
                 y = height * 0.34f,
                 vy = -30f * density,
-                color = Color.rgb(250, 204, 21),
+                color = Color.rgb(255, 184, 0),
                 life = 1.35f,
                 maxLife = 1.35f,
                 scale = 1.35f
@@ -978,9 +1444,9 @@ class LoopEngine(
     }
 
     private fun spawnStandardOrBonusNode() {
-        val marginX = 42f * density
-        val marginTop = 108f * density
-        val marginBot = 50f * density
+        val marginX = 28f * density
+        val marginTop = 86f * density
+        val marginBot = 36f * density
         val x = marginX + Random.nextFloat() * max(40f, width - marginX * 2f)
         val y = marginTop + Random.nextFloat() * max(40f, height - marginTop - marginBot)
 
@@ -998,34 +1464,38 @@ class LoopEngine(
 
         val speed = (28f + Random.nextFloat() * 38f) * density
         val angle = Random.nextFloat() * 2f * PI.toFloat()
+        val vr = computeVisualRadius(type)
         nodes.add(
             GameNode(
                 id = nextNodeId++,
                 pos = Point2D(x, y),
                 vel = Point2D(cos(angle) * speed, sin(angle) * speed),
                 type = type,
-                radius = type.radiusDp * density,
+                radius = vr,
+                hitRadius = computeHitRadius(type, vr),
                 phase = Random.nextFloat() * 6.28f
             )
         )
     }
 
     private fun spawnHazardNode() {
-        val marginX = 46f * density
-        val marginTop = 110f * density
-        val marginBot = 54f * density
+        val marginX = 30f * density
+        val marginTop = 88f * density
+        val marginBot = 38f * density
         val x = marginX + Random.nextFloat() * max(40f, width - marginX * 2f)
         val y = marginTop + Random.nextFloat() * max(40f, height - marginTop - marginBot)
 
         val speed = (72f + Random.nextFloat() * 48f) * density
         val angle = Random.nextFloat() * 2f * PI.toFloat()
+        val vr = computeVisualRadius(NodeType.RED_HAZARD)
         nodes.add(
             GameNode(
                 id = nextNodeId++,
                 pos = Point2D(x, y),
                 vel = Point2D(cos(angle) * speed, sin(angle) * speed),
                 type = NodeType.RED_HAZARD,
-                radius = NodeType.RED_HAZARD.radiusDp * density,
+                radius = vr,
+                hitRadius = computeHitRadius(NodeType.RED_HAZARD, vr),
                 phase = Random.nextFloat() * 6.28f
             )
         )
@@ -1085,19 +1555,19 @@ class LoopEngine(
     }
 
     fun getComboTrailColor(): Int {
-        if (monetizationManager.isVip()) {
-            val hue = (timeSec * 140f) % 360f
-            return Color.HSVToColor(floatArrayOf(hue, 0.88f, 1.0f))
+        val activeTrail = getEffectiveEquippedTrail()
+        if (activeTrail != TrailGlow.CYBER_CYAN) {
+            return activeTrail.previewColor
         }
         if (feverTimeRemaining > 0f || combo >= 10) return Color.rgb(232, 121, 249)
-        if (combo >= 6) return Color.rgb(250, 204, 21)
+        if (combo >= 6) return Color.rgb(255, 184, 0)
         if (combo >= 3) return Color.rgb(52, 211, 153)
-        return Color.rgb(34, 211, 238)
+        return Color.rgb(0, 240, 255)
     }
 
     fun colorForNodeType(type: NodeType): Int = when (type) {
-        NodeType.CYAN -> Color.rgb(34, 211, 238)
-        NodeType.GOLD -> Color.rgb(250, 204, 21)
+        NodeType.CYAN -> Color.rgb(0, 240, 255)
+        NodeType.GOLD -> Color.rgb(255, 184, 0)
         NodeType.MAGENTA_PULSE -> Color.rgb(232, 121, 249)
         NodeType.RED_HAZARD -> Color.rgb(255, 59, 92)
     }
@@ -1210,6 +1680,26 @@ class LoopEngine(
         return Point2D(cx * f, cy * f)
     }
 
+    private fun isNodeCapturedByPolygon(
+        center: Point2D,
+        hitRadius: Float,
+        polygon: List<Point2D>
+    ): Boolean {
+        if (isPointInPolygon(center, polygon)) return true
+        val probe = hitRadius * 0.60f
+        if (probe <= 0f) return false
+        val probePoints = arrayOf(
+            Point2D(center.x + probe, center.y),
+            Point2D(center.x - probe, center.y),
+            Point2D(center.x, center.y + probe),
+            Point2D(center.x, center.y - probe)
+        )
+        for (pt in probePoints) {
+            if (isPointInPolygon(pt, polygon)) return true
+        }
+        return false
+    }
+
     private fun isPointInPolygon(point: Point2D, polygon: List<Point2D>): Boolean {
         val count = polygon.size
         if (count < 3) return false
@@ -1247,6 +1737,11 @@ class LoopEngine(
         private const val KEY_TOTAL_COINS = "total_coins"
         private const val KEY_RUN_COUNT = "run_count"
         private const val KEY_MUTED = "is_muted"
+        private const val KEY_HAS_SEEN_TUTORIAL = "has_seen_tutorial"
+        private const val KEY_UNLOCKED_TRAILS = "unlocked_trails"
+        private const val KEY_EQUIPPED_TRAIL = "equipped_trail"
+        private const val KEY_EXPLICIT_TRAIL_CHOICE = "explicit_trail_choice"
+        private const val KEY_UPGRADE_PREFIX = "armory_upgrade_"
 
         private const val ESCALATING_WAVE_SEC = 45f
         private const val GOLD_RUSH_WAVE_SEC = 15f
