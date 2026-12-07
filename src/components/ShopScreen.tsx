@@ -1,23 +1,36 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { ArrowLeft, Check, Crown, Flame, Magnet, PackageOpen, Shield, Sparkles, Zap } from 'lucide-react';
+import {
+  ArrowLeft,
+  Ban,
+  Check,
+  Crown,
+  Flame,
+  Lock,
+  Magnet,
+  PackageOpen,
+  Shield,
+  Sparkles,
+  Star,
+  Zap,
+} from 'lucide-react';
 import { webSoundEngine } from '../utils/webSoundEngine';
 
 export type ArmoryTab = 'UPGRADES' | 'SKINS' | 'VIP_DROPS';
 export type ArmoryUpgradeId = 'fever_magnet' | 'shield_matrix' | 'combo_multiplier' | 'coin_surge';
 export type SkinId = 'cyber_cyan' | 'solar_flare_gold' | 'void_pulse' | 'emerald_matrix';
+export type SkinRarity = 'STARTER' | 'RARE' | 'EPIC' | 'MYTHIC';
 
 export interface ArmoryUpgradeDef {
   id: ArmoryUpgradeId;
   title: string;
-  preview: string;
-  baseCost: number;
-  costStep: number;
+  levelCosts: [number, number, number, number, number];
   accent: string;
 }
 
 export interface SkinDef {
   id: SkinId;
   name: string;
+  rarity: SkinRarity;
   cost: number;
   primary: string;
   secondary: string;
@@ -29,46 +42,103 @@ export const ARMORY_UPGRADES: ArmoryUpgradeDef[] = [
   {
     id: 'fever_magnet',
     title: 'Fever Magnet',
-    preview: '+12% Fever Charge',
-    baseCost: 150,
-    costStep: 220,
+    levelCosts: [300, 750, 1850, 4200, 9500],
     accent: '#E879F9',
   },
   {
     id: 'shield_matrix',
     title: 'Shield Matrix',
-    preview: '1 Hit Shield · -8% Load',
-    baseCost: 220,
-    costStep: 280,
+    levelCosts: [500, 1200, 2800, 6200, 13500],
     accent: '#00F0FF',
   },
   {
     id: 'combo_multiplier',
     title: 'Combo Multiplier',
-    preview: '+0.5s Window · +10% Pts',
-    baseCost: 200,
-    costStep: 260,
+    levelCosts: [250, 650, 1600, 3800, 8500],
     accent: '#FFB800',
   },
   {
     id: 'coin_surge',
     title: 'Coin Surge',
-    preview: '+15% Arena Coins',
-    baseCost: 180,
-    costStep: 240,
+    levelCosts: [400, 950, 2200, 5000, 11000],
     accent: '#34D399',
   },
 ];
 
 export const SKIN_OPTIONS: SkinDef[] = [
-  { id: 'cyber_cyan', name: 'Cyber Cyan', cost: 0, primary: '#00F0FF', secondary: '#FFFFFF' },
-  { id: 'solar_flare_gold', name: 'Solar Flare Gold', cost: 400, primary: '#FFB800', secondary: '#FF6B00' },
-  { id: 'void_pulse', name: 'Void Pulse', cost: 800, primary: '#E879F9', secondary: '#7C3AED' },
-  { id: 'emerald_matrix', name: 'Emerald Matrix', cost: 1200, primary: '#34D399', secondary: '#00F0FF' },
+  {
+    id: 'cyber_cyan',
+    name: 'Cyber Cyan',
+    rarity: 'STARTER',
+    cost: 0,
+    primary: '#00F0FF',
+    secondary: '#FFFFFF',
+  },
+  {
+    id: 'solar_flare_gold',
+    name: 'Solar Flare Gold',
+    rarity: 'RARE',
+    cost: 1500,
+    primary: '#FFB800',
+    secondary: '#FF6B00',
+  },
+  {
+    id: 'void_pulse',
+    name: 'Void Pulse',
+    rarity: 'EPIC',
+    cost: 3500,
+    primary: '#E879F9',
+    secondary: '#7C3AED',
+  },
+  {
+    id: 'emerald_matrix',
+    name: 'Emerald Matrix',
+    rarity: 'MYTHIC',
+    cost: 7500,
+    primary: '#34D399',
+    secondary: '#00F0FF',
+  },
 ];
 
 export function getUpgradeCost(upg: ArmoryUpgradeDef, level: number): number {
-  return upg.baseCost + level * upg.costStep;
+  const idx = Math.min(upg.levelCosts.length - 1, Math.max(0, level));
+  return upg.levelCosts[idx];
+}
+
+export function getUpgradeProgression(upg: ArmoryUpgradeDef, level: number): string {
+  const lvl = Math.min(ARMORY_MAX_LEVEL, Math.max(0, level));
+  const next = Math.min(ARMORY_MAX_LEVEL, lvl + 1);
+  switch (upg.id) {
+    case 'fever_magnet':
+      return lvl >= ARMORY_MAX_LEVEL
+        ? `+${lvl * 12}% Fever Charge`
+        : `${lvl * 12}% → ${next * 12}% Fever`;
+    case 'shield_matrix':
+      return lvl >= ARMORY_MAX_LEVEL
+        ? `Shield · -${lvl * 8}% Load`
+        : `${lvl * 8}% → ${next * 8}% Load Resist`;
+    case 'combo_multiplier':
+      return lvl >= ARMORY_MAX_LEVEL
+        ? `+${lvl * 10}% Pts · +${(lvl * 0.5).toFixed(1)}s`
+        : `+${lvl * 10}% → +${next * 10}% Pts`;
+    case 'coin_surge':
+      return lvl >= ARMORY_MAX_LEVEL
+        ? `+${lvl * 15}% Arena Coins`
+        : `+${lvl * 15}% → +${next * 15}% Coins`;
+  }
+}
+
+function getRarityStyle(rarity: SkinRarity): { text: string; bg: string; border: string } {
+  switch (rarity) {
+    case 'STARTER':
+      return { text: '#00F0FF', bg: 'rgba(0, 240, 255, 0.14)', border: 'rgba(0, 240, 255, 0.45)' };
+    case 'RARE':
+      return { text: '#FFB800', bg: 'rgba(255, 184, 0, 0.15)', border: 'rgba(255, 184, 0, 0.5)' };
+    case 'EPIC':
+      return { text: '#E879F9', bg: 'rgba(232, 121, 249, 0.16)', border: 'rgba(232, 121, 249, 0.5)' };
+    case 'MYTHIC':
+      return { text: '#34D399', bg: 'rgba(52, 211, 153, 0.16)', border: 'rgba(52, 211, 153, 0.5)' };
+  }
 }
 
 interface BurstParticle {
@@ -107,8 +177,8 @@ const SkinOrbitCanvas: React.FC<SkinOrbitCanvasProps> = ({ skin, equipped }) => 
     if (!ctx) return;
 
     let raf = 0;
-    const w = 136;
-    const h = 44;
+    const w = 148;
+    const h = 54;
     const dpr = Math.min(window.devicePixelRatio || 1, 2);
     canvas.width = w * dpr;
     canvas.height = h * dpr;
@@ -119,34 +189,60 @@ const SkinOrbitCanvas: React.FC<SkinOrbitCanvasProps> = ({ skin, equipped }) => 
       const t = (now - start) / 1000;
       ctx.clearRect(0, 0, w, h);
 
+      // Subtle grid backdrop inside preview window
+      ctx.strokeStyle = `${skin.primary}1A`;
+      ctx.lineWidth = 0.8;
+      ctx.beginPath();
+      for (let gx = w / 5; gx < w; gx += w / 5) {
+        ctx.moveTo(gx, 0);
+        ctx.lineTo(gx, h);
+      }
+      for (let gy = h / 3; gy < h; gy += h / 3) {
+        ctx.moveTo(0, gy);
+        ctx.lineTo(w, gy);
+      }
+      ctx.stroke();
+
       const cx = w * 0.5;
       const cy = h * 0.5;
-      const rx = w * 0.34;
-      const ry = h * 0.29;
-      const head = t * (equipped ? 3.8 : 2.9);
+      const rx = w * 0.35;
+      const ry = h * 0.31;
+      const head = t * (equipped ? 3.5 : 2.75);
+
+      // Center glowing ring target inside the loop
+      const ringPulse = 1 + 0.14 * Math.sin(t * 4.4);
+      ctx.fillStyle = `${skin.primary}29`;
+      ctx.beginPath();
+      ctx.arc(cx, cy, 8.5 * ringPulse, 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.strokeStyle = skin.primary;
+      ctx.lineWidth = 1.4;
+      ctx.beginPath();
+      ctx.arc(cx, cy, 5, 0, Math.PI * 2);
+      ctx.stroke();
+
+      ctx.fillStyle = '#FFFFFF';
+      ctx.beginPath();
+      ctx.arc(cx, cy, 1.9, 0, Math.PI * 2);
+      ctx.fill();
+
+      // Faint orbital guide loop
+      ctx.strokeStyle = `${skin.primary}28`;
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.ellipse(cx, cy, rx, ry, 0, 0, Math.PI * 2);
+      ctx.stroke();
 
       const pts: { x: number; y: number }[] = [];
       const steps = 18;
       for (let i = 0; i <= steps; i++) {
-        const a = head - (i / steps) * Math.PI * 1.45;
+        const a = head - (i / steps) * Math.PI * 1.35;
         pts.push({
           x: cx + Math.cos(a) * rx,
-          y: cy + Math.sin(a * 2) * ry * 0.72,
+          y: cy + Math.sin(a) * ry,
         });
       }
-
-      // Faint orbital guide
-      ctx.strokeStyle = 'rgba(255,255,255,0.06)';
-      ctx.lineWidth = 1;
-      ctx.beginPath();
-      for (let i = 0; i <= 32; i++) {
-        const a = (i / 32) * Math.PI * 2;
-        const gx = cx + Math.cos(a) * rx;
-        const gy = cy + Math.sin(a * 2) * ry * 0.72;
-        if (i === 0) ctx.moveTo(gx, gy);
-        else ctx.lineTo(gx, gy);
-      }
-      ctx.stroke();
 
       // Tapered glowing motion trail
       for (let i = 0; i < pts.length - 1; i++) {
@@ -154,7 +250,7 @@ const SkinOrbitCanvas: React.FC<SkinOrbitCanvasProps> = ({ skin, equipped }) => 
         const p2 = pts[i + 1];
         const ratio = 1 - i / pts.length;
         ctx.strokeStyle = i % 2 === 0 ? skin.primary : skin.secondary;
-        ctx.globalAlpha = 0.22 * ratio;
+        ctx.globalAlpha = 0.24 * ratio;
         ctx.lineWidth = 7.5 * ratio;
         ctx.lineCap = 'round';
         ctx.beginPath();
@@ -162,34 +258,40 @@ const SkinOrbitCanvas: React.FC<SkinOrbitCanvasProps> = ({ skin, equipped }) => 
         ctx.lineTo(p2.x, p2.y);
         ctx.stroke();
 
-        ctx.globalAlpha = 0.9 * ratio;
+        ctx.globalAlpha = 0.92 * ratio;
         ctx.lineWidth = 2.4 * ratio;
         ctx.stroke();
       }
 
-      // Orbiting micro-particles
-      for (let i = 0; i < 3; i++) {
-        const pIdx = Math.min(pts.length - 1, i * 5 + 2);
+      // Sparkling trail particles
+      for (let i = 1; i <= 6; i++) {
+        const pIdx = Math.min(pts.length - 1, i * 2 + 1);
         const pt = pts[pIdx];
-        ctx.globalAlpha = 0.65 - i * 0.18;
-        ctx.fillStyle = i % 2 === 0 ? skin.secondary : skin.primary;
+        ctx.globalAlpha = Math.max(0.2, 0.85 - i * 0.11);
+        ctx.fillStyle = i % 2 === 0 ? skin.secondary : '#FFFFFF';
         ctx.beginPath();
-        ctx.arc(pt.x + Math.sin(t * 7 + i) * 2.5, pt.y + Math.cos(t * 6 + i) * 2.5, 1.5, 0, Math.PI * 2);
+        ctx.arc(
+          pt.x + Math.sin(t * 6.5 + i * 1.3) * 2.8,
+          pt.y + Math.cos(t * 5.8 + i * 1.7) * 2.8,
+          1.9 - i * 0.2,
+          0,
+          Math.PI * 2
+        );
         ctx.fill();
       }
 
       // Lead orbiting neon token
       const lead = pts[0];
-      ctx.globalAlpha = 0.28;
+      ctx.globalAlpha = 0.34;
       ctx.fillStyle = skin.primary;
       ctx.beginPath();
-      ctx.arc(lead.x, lead.y, 7.2, 0, Math.PI * 2);
+      ctx.arc(lead.x, lead.y, 7.5, 0, Math.PI * 2);
       ctx.fill();
 
       ctx.globalAlpha = 1;
       ctx.fillStyle = '#FFFFFF';
       ctx.beginPath();
-      ctx.arc(lead.x, lead.y, 3.2, 0, Math.PI * 2);
+      ctx.arc(lead.x, lead.y, 3.1, 0, Math.PI * 2);
       ctx.fill();
 
       raf = requestAnimationFrame(render);
@@ -199,7 +301,7 @@ const SkinOrbitCanvas: React.FC<SkinOrbitCanvasProps> = ({ skin, equipped }) => 
     return () => cancelAnimationFrame(raf);
   }, [skin, equipped]);
 
-  return <canvas ref={ref} className="w-full h-11 block" />;
+  return <canvas ref={ref} className="w-full h-[54px] block" />;
 };
 
 interface ShopScreenProps {
@@ -247,7 +349,6 @@ export const ShopScreen: React.FC<ShopScreenProps> = ({
     }, 1800);
   };
 
-  // Animated coin roll-up counter & sparkle pop whenever coins change
   useEffect(() => {
     const from = prevCoinsRef.current;
     const to = totalCoins;
@@ -271,7 +372,6 @@ export const ShopScreen: React.FC<ShopScreenProps> = ({
     return () => cancelAnimationFrame(raf);
   }, [totalCoins]);
 
-  // Ambient living #090C14 grid + drifting micro-sparks + particle/callout bursts
   useEffect(() => {
     const canvas = fxCanvasRef.current;
     const root = rootRef.current;
@@ -311,7 +411,6 @@ export const ShopScreen: React.FC<ShopScreenProps> = ({
 
       ctx.clearRect(0, 0, width, height);
 
-      // Subtle animated 6x11 grid
       const colStep = width / 6;
       const rowStep = height / 11;
       const dx = (t * 6) % colStep;
@@ -329,11 +428,9 @@ export const ShopScreen: React.FC<ShopScreenProps> = ({
       }
       ctx.stroke();
 
-      // Subtle 1px outer frame
       ctx.strokeStyle = 'rgba(0, 240, 255, 0.22)';
       ctx.strokeRect(0.5, 0.5, width - 1, height - 1);
 
-      // Faint ambient pulse glow
       const pulseR = width * (0.48 + 0.06 * Math.sin(t * 1.4));
       const grad = ctx.createRadialGradient(width * 0.5, height * 0.36, 4, width * 0.5, height * 0.36, pulseR);
       grad.addColorStop(0, 'rgba(0, 240, 255, 0.08)');
@@ -341,7 +438,6 @@ export const ShopScreen: React.FC<ShopScreenProps> = ({
       ctx.fillStyle = grad;
       ctx.fillRect(0, 0, width, height);
 
-      // Slow drifting neon micro-sparks
       for (const sp of sparks) {
         sp.yr -= sp.vy * dt;
         if (sp.yr < -0.02) {
@@ -359,7 +455,6 @@ export const ShopScreen: React.FC<ShopScreenProps> = ({
         ctx.restore();
       }
 
-      // Burst particles
       const parts = particlesRef.current;
       for (let i = parts.length - 1; i >= 0; i--) {
         const p = parts[i];
@@ -382,7 +477,6 @@ export const ShopScreen: React.FC<ShopScreenProps> = ({
         ctx.restore();
       }
 
-      // Floating +1 LVL / +150 COINS popups
       const pops = popupsRef.current;
       for (let i = pops.length - 1; i >= 0; i--) {
         const pop = pops[i];
@@ -472,21 +566,21 @@ export const ShopScreen: React.FC<ShopScreenProps> = ({
     if (ok) {
       setBouncedCard(upg.id);
       window.setTimeout(() => setBouncedCard((c) => (c === upg.id ? null : c)), 340);
-      spawnBurstFromEvent(e, '#00F0FF', '#FFB800', '+1 LVL');
+      spawnBurstFromEvent(e, upg.accent, '#FFB800', '+1 LVL');
       webSoundEngine.playPopChime(lvl + 3, 2, false);
       if (typeof navigator !== 'undefined' && 'vibrate' in navigator) {
         navigator.vibrate(24);
       }
     } else {
       const cost = getUpgradeCost(upg, lvl);
-      showBanner(`Need ${cost - totalCoins} more Coins`);
+      showBanner(`Need ${(cost - totalCoins).toLocaleString()} more Coins`);
     }
   };
 
   const handleSkinClick = (e: React.MouseEvent<HTMLButtonElement>, skin: SkinDef) => {
     const result = onSelectSkin(skin);
     if (result === 'insufficient') {
-      showBanner(`Need ${skin.cost - totalCoins} more Coins`);
+      showBanner(`Need ${(skin.cost - totalCoins).toLocaleString()} more Coins`);
       return;
     }
     setFlashedSkin(skin.id);
@@ -529,7 +623,7 @@ export const ShopScreen: React.FC<ShopScreenProps> = ({
   };
 
   const renderUpgradeIcon = (id: ArmoryUpgradeId, accent: string) => {
-    const cls = 'w-5 h-5 animate-armory-float';
+    const cls = 'w-5 h-5 relative z-10 animate-armory-float';
     switch (id) {
       case 'fever_magnet':
         return <Magnet className={cls} style={{ color: accent }} />;
@@ -549,7 +643,6 @@ export const ShopScreen: React.FC<ShopScreenProps> = ({
       ref={rootRef}
       className="absolute inset-0 z-30 flex flex-col bg-[#090C14] overflow-hidden select-none"
     >
-      {/* Living Ambient & Burst FX Canvas */}
       <canvas ref={fxCanvasRef} className="pointer-events-none absolute inset-0 w-full h-full z-0" />
 
       {/* TOP BAR */}
@@ -560,7 +653,7 @@ export const ShopScreen: React.FC<ShopScreenProps> = ({
             webSoundEngine.playTrailTick(0);
             onClose();
           }}
-          className="inline-flex items-center gap-1 h-8 px-3 rounded-full border border-[#00F0FF]/55 bg-[#111625]/95 text-[#00F0FF] font-mono text-[10.5px] font-bold tracking-wide hover:bg-[#161E34] active:scale-90 transition-transform duration-150"
+          className="inline-flex items-center gap-1 h-8 px-3 rounded-full border border-[#00F0FF]/60 bg-[#0D1322] text-[#00F0FF] font-mono text-[10.5px] font-bold tracking-wide hover:bg-[#141D33] active:scale-90 transition-transform duration-150"
         >
           <ArrowLeft className="w-3.5 h-3.5" />
           <span>BACK</span>
@@ -575,21 +668,21 @@ export const ShopScreen: React.FC<ShopScreenProps> = ({
 
         <div
           key={coinPopKey}
-          className="relative inline-flex items-center gap-1.5 h-8 px-3 rounded-full border border-[#FFB800]/70 bg-[#111625]/95 animate-armory-pop"
+          className="relative inline-flex items-center gap-1.5 h-8 px-3 rounded-full border border-[#FFB800]/75 bg-[#0D1322] animate-armory-pop"
         >
           <span className="w-2.5 h-2.5 rounded-full bg-[#FFB800] shadow-[0_0_8px_#FFB800]" />
           <span className="font-mono text-xs font-bold text-[#FFB800] tabular-nums">
-            {displayedCoins.toLocaleString()}
+            {displayedCoins.toLocaleString()} C
           </span>
           <Sparkles className="w-3 h-3 text-[#FFB800]/90" />
         </div>
       </header>
 
       {/* 3-TAB SEGMENTED SWITCHER */}
-      <div className="relative z-10 px-3 pb-2.5 shrink-0">
-        <div className="relative grid grid-cols-3 p-1 rounded-xl border border-[#00F0FF]/25 bg-[#111625]/95">
+      <div className="relative z-10 px-3 pb-2 shrink-0">
+        <div className="relative grid grid-cols-3 p-1 rounded-xl border border-[#00F0FF]/30 bg-[#0D1322]">
           <div
-            className="absolute top-1 bottom-1 left-1 w-[calc((100%-8px)/3)] rounded-lg bg-[#00F0FF]/18 border border-[#00F0FF]/70 shadow-[0_0_12px_rgba(0,240,255,0.22)] transition-transform duration-200 ease-out"
+            className="absolute top-1 bottom-1 left-1 w-[calc((100%-8px)/3)] rounded-lg bg-[#00F0FF]/20 border border-[#00F0FF]/75 shadow-[0_0_12px_rgba(0,240,255,0.22)] transition-transform duration-200 ease-out"
             style={{ transform: `translateX(${tabIndex * 100}%)` }}
           />
           {(['UPGRADES', 'SKINS', 'VIP_DROPS'] as ArmoryTab[]).map((tab, idx) => {
@@ -625,44 +718,53 @@ export const ShopScreen: React.FC<ShopScreenProps> = ({
               return (
                 <div
                   key={upg.id}
-                  className={`flex flex-col justify-between rounded-2xl border bg-[#111625]/92 p-3 transition-transform ${
+                  className={`flex flex-col justify-between rounded-2xl border bg-gradient-to-b from-[#0D1322] to-[#141D33] p-2.5 shadow-[inset_0_1px_0_rgba(255,255,255,0.14)] transition-transform ${
                     isBounced ? 'animate-armory-pop' : ''
                   }`}
-                  style={{ borderColor: `${upg.accent}66` }}
+                  style={{
+                    borderColor: canAfford || isMax ? `${upg.accent}AA` : `${upg.accent}4D`,
+                    boxShadow: canAfford
+                      ? `inset 0 1px 0 rgba(255,255,255,0.16), 0 0 18px ${upg.accent}24`
+                      : 'inset 0 1px 0 rgba(255,255,255,0.12)',
+                  }}
                 >
                   <div className="flex items-start justify-between gap-2">
                     <div
-                      className="w-10 h-10 rounded-xl border flex items-center justify-center shrink-0"
+                      className="relative w-10 h-10 rounded-xl border flex items-center justify-center shrink-0 overflow-hidden"
                       style={{
-                        backgroundColor: `${upg.accent}1A`,
-                        borderColor: `${upg.accent}66`,
+                        background: `radial-gradient(circle, ${upg.accent}44 0%, ${upg.accent}12 70%, transparent 100%)`,
+                        borderColor: `${upg.accent}77`,
+                        boxShadow: `0 0 14px ${upg.accent}33`,
                       }}
                     >
                       {renderUpgradeIcon(upg.id, upg.accent)}
                     </div>
                     <span
-                      className="px-2 py-0.5 rounded-full font-mono text-[9.5px] font-bold"
+                      className="px-2 py-0.5 rounded-full border font-mono text-[9px] font-bold tabular-nums"
                       style={{
                         backgroundColor: `${upg.accent}22`,
+                        borderColor: `${upg.accent}66`,
                         color: upg.accent,
                       }}
                     >
-                      {lvl}/{ARMORY_MAX_LEVEL}
+                      LVL {lvl}/{ARMORY_MAX_LEVEL}
                     </span>
                   </div>
 
-                  <div className="my-1.5">
-                    <div className="font-display text-sm font-bold text-white leading-tight">
+                  <div className="my-1">
+                    <div className="font-display text-[13.5px] font-extrabold text-white leading-tight">
                       {upg.title}
                     </div>
-                    <div className="mt-0.5 text-[10.5px] font-medium text-slate-300 leading-snug">
-                      {isMax ? 'Tier Maximum Active' : `Next: ${upg.preview}`}
+                    <div
+                      className="mt-0.5 font-mono text-[10px] font-bold leading-snug tabular-nums"
+                      style={{ color: upg.accent }}
+                    >
+                      {getUpgradeProgression(upg, lvl)}
                     </div>
                   </div>
 
-                  {/* Sequential glowing level pips */}
                   <div>
-                    <div className="grid grid-cols-5 gap-1 mb-2.5">
+                    <div className="grid grid-cols-5 gap-1 mb-2">
                       {Array.from({ length: ARMORY_MAX_LEVEL }, (_, pipIdx) => {
                         const filled = pipIdx < lvl;
                         return (
@@ -670,7 +772,7 @@ export const ShopScreen: React.FC<ShopScreenProps> = ({
                             key={pipIdx}
                             className="h-1.5 rounded-full transition-all duration-300"
                             style={{
-                              backgroundColor: filled ? upg.accent : 'rgba(148,163,184,0.2)',
+                              backgroundColor: filled ? upg.accent : 'rgba(148,163,184,0.22)',
                               boxShadow: filled ? `0 0 8px ${upg.accent}` : 'none',
                             }}
                           />
@@ -681,28 +783,33 @@ export const ShopScreen: React.FC<ShopScreenProps> = ({
                     <button
                       type="button"
                       onClick={(e) => handleUpgradeClick(e, upg)}
-                      className="w-full h-8 rounded-lg font-mono text-[10.5px] font-bold tracking-wide transition-transform active:scale-95"
+                      className={`w-full h-8.5 rounded-xl font-mono text-[10.5px] font-extrabold tracking-wide inline-flex items-center justify-center gap-1.5 transition-transform active:translate-y-0.5 ${
+                        canAfford ? 'animate-pulse' : ''
+                      }`}
                       style={
                         isMax
                           ? {
                               backgroundColor: 'rgba(52, 211, 153, 0.16)',
-                              border: '1px solid rgba(52, 211, 153, 0.55)',
+                              border: '1px solid rgba(52, 211, 153, 0.7)',
                               color: '#34D399',
                             }
                           : canAfford
                             ? {
-                                backgroundColor: upg.accent,
+                                background: `linear-gradient(180deg, #FFFFFF40 0%, transparent 35%), ${upg.accent}`,
+                                borderBottom: '3px solid rgba(9, 12, 20, 0.55)',
                                 color: '#090C14',
-                                boxShadow: `0 0 14px ${upg.accent}4D`,
+                                boxShadow: `0 0 16px ${upg.accent}59`,
                               }
                             : {
-                                backgroundColor: 'rgba(148,163,184,0.12)',
-                                border: '1px solid rgba(148,163,184,0.35)',
+                                backgroundColor: '#1C2538',
+                                border: '1px solid rgba(148,163,184,0.3)',
+                                borderBottom: '3px solid #0E1320',
                                 color: '#94A3B8',
                               }
                       }
                     >
-                      {isMax ? 'MAXED' : `UPGRADE · ${cost} C`}
+                      {!isMax && !canAfford && <Lock className="w-3 h-3 shrink-0" />}
+                      <span>{isMax ? '✓ MAXED' : `${cost.toLocaleString()} C`}</span>
                     </button>
                   </div>
                 </div>
@@ -721,13 +828,14 @@ export const ShopScreen: React.FC<ShopScreenProps> = ({
               const equipped = equippedSkin === skin.id;
               const canAfford = totalCoins >= skin.cost;
               const isFlashing = flashedSkin === skin.id;
+              const rarity = getRarityStyle(skin.rarity);
 
               return (
                 <button
                   key={skin.id}
                   type="button"
                   onClick={(e) => handleSkinClick(e, skin)}
-                  className={`flex flex-col justify-between rounded-2xl border bg-[#111625]/92 p-3 text-left transition-all active:scale-95 ${
+                  className={`flex flex-col justify-between rounded-2xl border bg-gradient-to-b from-[#0D1322] to-[#141D33] p-2.5 text-left shadow-[inset_0_1px_0_rgba(255,255,255,0.14)] transition-all active:scale-95 ${
                     isFlashing ? 'animate-armory-pop' : ''
                   }`}
                   style={{
@@ -735,31 +843,54 @@ export const ShopScreen: React.FC<ShopScreenProps> = ({
                       ? '#FFFFFF'
                       : equipped
                         ? '#00F0FF'
-                        : `${skin.primary}55`,
+                        : unlocked || canAfford
+                          ? `${skin.primary}88`
+                          : 'rgba(148,163,184,0.3)',
                     boxShadow: equipped
-                      ? '0 0 18px rgba(0, 240, 255, 0.25), inset 0 0 12px rgba(0, 240, 255, 0.08)'
-                      : undefined,
+                      ? '0 0 22px rgba(0, 240, 255, 0.34), inset 0 1px 0 rgba(255,255,255,0.2)'
+                      : 'inset 0 1px 0 rgba(255,255,255,0.12)',
                   }}
                 >
-                  <div className="w-full rounded-xl bg-[#090C14] border border-white/10 px-2 py-2.5 overflow-hidden">
+                  <div className="flex items-center justify-between gap-1.5 w-full">
+                    <span
+                      className="px-1.5 py-0.5 rounded border font-mono text-[8.5px] font-extrabold tracking-wider"
+                      style={{
+                        color: rarity.text,
+                        backgroundColor: rarity.bg,
+                        borderColor: rarity.border,
+                      }}
+                    >
+                      {skin.rarity}
+                    </span>
+                    {equipped && (
+                      <span className="font-mono text-[8.5px] font-bold text-[#00F0FF]">ACTIVE</span>
+                    )}
+                  </div>
+
+                  <div className="w-full rounded-xl bg-[#090C14] border border-white/12 px-1.5 py-1 overflow-hidden">
                     <SkinOrbitCanvas skin={skin} equipped={equipped} />
                   </div>
 
-                  <div className="my-1">
-                    <div className="font-display text-sm font-bold text-white leading-tight">
+                  <div>
+                    <div className="font-display text-[13px] font-extrabold text-white leading-tight">
                       {skin.name}
                     </div>
-                    <div className="mt-0.5 text-[10px] font-mono text-slate-400">
+                    <div
+                      className="mt-0.5 text-[9.5px] font-mono"
+                      style={{ color: equipped ? '#00F0FF' : '#94A3B8' }}
+                    >
                       {equipped
-                        ? 'Active trail shader'
-                        : unlocked
-                          ? 'Unlocked · Tap to equip'
-                          : 'Orbit particle skin'}
+                        ? 'Active Loop Trail'
+                        : skin.id === 'solar_flare_gold' && isVip
+                          ? 'VIP Gold Star Perk'
+                          : unlocked
+                            ? 'Unlocked · Tap to equip'
+                            : 'Neon Orbit Trail'}
                     </div>
                   </div>
 
                   <div
-                    className="w-full h-8 rounded-lg flex items-center justify-center font-mono text-[10.5px] font-bold tracking-wide"
+                    className="w-full h-8 rounded-xl flex items-center justify-center gap-1.5 font-mono text-[10px] font-extrabold tracking-wide"
                     style={
                       equipped
                         ? {
@@ -770,23 +901,33 @@ export const ShopScreen: React.FC<ShopScreenProps> = ({
                           }
                         : unlocked
                           ? {
-                              backgroundColor: `${skin.primary}22`,
-                              border: `1px solid ${skin.primary}99`,
-                              color: skin.primary,
+                              background: `linear-gradient(180deg, #FFFFFF35 0%, transparent 35%), ${skin.primary}`,
+                              borderBottom: '3px solid rgba(9, 12, 20, 0.55)',
+                              color: '#090C14',
                             }
                           : canAfford
                             ? {
-                                backgroundColor: '#FFB800',
+                                background: 'linear-gradient(180deg, #FFE07D 0%, #FFB800 100%)',
+                                borderBottom: '3px solid #996A00',
                                 color: '#090C14',
+                                boxShadow: '0 0 14px rgba(255, 184, 0, 0.36)',
                               }
                             : {
-                                backgroundColor: 'rgba(148,163,184,0.12)',
-                                border: '1px solid rgba(148,163,184,0.35)',
+                                backgroundColor: '#1C2538',
+                                border: '1px solid rgba(148,163,184,0.3)',
+                                borderBottom: '3px solid #0E1320',
                                 color: '#94A3B8',
                               }
                     }
                   >
-                    {equipped ? 'EQUIPPED' : unlocked ? 'EQUIP' : `UNLOCK ${skin.cost} C`}
+                    {!unlocked && !canAfford && <Lock className="w-3 h-3 shrink-0" />}
+                    <span>
+                      {equipped
+                        ? '✓ EQUIPPED'
+                        : unlocked
+                          ? 'EQUIP'
+                          : `${skin.cost.toLocaleString()} C`}
+                    </span>
                   </div>
                 </button>
               );
@@ -795,43 +936,48 @@ export const ShopScreen: React.FC<ShopScreenProps> = ({
         )}
 
         {activeTab === 'VIP_DROPS' && (
-          <div className="grid grid-rows-[1.22fr_0.78fr] gap-3 h-full">
-            {/* TOP HERO CARD: Ad-Free VIP Pass */}
-            <div className="relative overflow-hidden flex flex-col justify-between rounded-2xl border-2 border-[#FFB800] bg-gradient-to-br from-[#171D32] via-[#111625] to-[#1A1624] p-4 shadow-[0_0_24px_rgba(255,184,0,0.18)]">
-              {/* Diagonal light-shimmer sweep */}
+          <div className="grid grid-rows-[1.24fr_0.76fr] gap-2.5 h-full">
+            {/* TOP HERO CARD: Ad-Free VIP Pass (#1E170A to #2B1F0A metallic gold) */}
+            <div className="relative overflow-hidden flex flex-col justify-between rounded-2xl border-2 border-[#FFB800] bg-gradient-to-b from-[#1E170A] to-[#2B1F0A] p-3.5 shadow-[0_0_26px_rgba(255,184,0,0.22),inset_0_1px_0_rgba(255,214,90,0.3)]">
               <div className="pointer-events-none absolute inset-y-0 w-1/2 bg-gradient-to-r from-transparent via-[#FFB800]/25 to-transparent animate-armory-shimmer" />
 
               <div className="relative z-10 flex items-center justify-between gap-2">
                 <div className="flex items-center gap-2.5">
-                  <div className="w-10 h-10 rounded-xl bg-[#FFB800]/18 border border-[#FFB800]/70 flex items-center justify-center text-[#FFB800]">
+                  <div
+                    className="relative w-11 h-11 rounded-xl border border-[#FFB800]/75 flex items-center justify-center text-[#FFB800] shrink-0"
+                    style={{
+                      background: 'radial-gradient(circle, rgba(255,184,0,0.35) 0%, rgba(255,184,0,0.08) 72%)',
+                      boxShadow: '0 0 18px rgba(255,184,0,0.32)',
+                    }}
+                  >
                     <Crown className="w-5 h-5" />
                   </div>
                   <div>
                     <h3 className="font-display text-base font-extrabold text-white leading-tight">
                       Ad-Free VIP Pass
                     </h3>
-                    <div className="text-[10px] font-mono text-[#FFB800]/90">
-                      Google Play Billing · One-Time Pass
+                    <div className="text-[9.5px] font-mono font-bold text-[#FFB800]">
+                      ONE-TIME LIFETIME UNLOCK
                     </div>
                   </div>
                 </div>
 
-                <span className="px-2.5 py-1 rounded-full bg-[#FFB800] text-[#090C14] font-mono text-[9.5px] font-extrabold tracking-wider animate-pulse">
-                  BEST VALUE
+                <span className="px-2 py-1 rounded-full bg-[#FFB800] text-[#090C14] font-mono text-[9px] font-extrabold tracking-wider animate-pulse shrink-0">
+                  {isVip ? 'VIP ACTIVE' : 'BEST VALUE'}
                 </span>
               </div>
 
-              <div className="relative z-10 space-y-2 my-2">
+              <div className="relative z-10 space-y-2 my-1">
                 {[
-                  'Zero Interstitial Ads',
-                  '2x Fever Charge Rate',
-                  'Exclusive Gold Star Trail',
-                ].map((perk) => (
-                  <div key={perk} className="flex items-center gap-2 text-xs font-medium text-slate-100">
-                    <span className="w-4 h-4 rounded-full bg-[#FFB800]/20 border border-[#FFB800]/60 flex items-center justify-center text-[#FFB800] shrink-0">
-                      <Check className="w-2.5 h-2.5" />
+                  { Icon: Ban, label: 'No Interstitial Ads' },
+                  { Icon: Zap, label: '2x Fever Charge' },
+                  { Icon: Star, label: 'Exclusive Gold Star Trail' },
+                ].map(({ Icon, label }) => (
+                  <div key={label} className="flex items-center gap-2.5 text-xs font-semibold text-slate-100">
+                    <span className="w-6 h-6 rounded-lg bg-[#FFB800]/16 border border-[#FFB800]/55 flex items-center justify-center text-[#FFB800] shrink-0">
+                      <Icon className="w-3.5 h-3.5" />
                     </span>
-                    <span>{perk}</span>
+                    <span>{label}</span>
                   </div>
                 ))}
               </div>
@@ -839,54 +985,75 @@ export const ShopScreen: React.FC<ShopScreenProps> = ({
               <button
                 type="button"
                 onClick={handleVipClick}
-                className="relative z-10 w-full h-10 rounded-xl font-mono text-xs font-extrabold tracking-wide transition-transform active:scale-95"
+                className={`relative z-10 w-full h-10 rounded-xl font-mono text-xs font-extrabold tracking-wide inline-flex items-center justify-center gap-1.5 transition-transform active:translate-y-0.5 ${
+                  !isVip ? 'animate-pulse' : ''
+                }`}
                 style={
                   isVip
                     ? {
                         backgroundColor: 'rgba(52, 211, 153, 0.2)',
-                        border: '1px solid rgba(52, 211, 153, 0.7)',
+                        border: '1px solid rgba(52, 211, 153, 0.75)',
                         color: '#34D399',
                       }
                     : {
-                        background: 'linear-gradient(90deg, #FFB800 0%, #FFD65A 50%, #FFB800 100%)',
+                        background: 'linear-gradient(180deg, #FFE07D 0%, #FFB800 100%)',
+                        borderBottom: '3px solid #996A00',
                         color: '#090C14',
-                        boxShadow: '0 0 20px rgba(255, 184, 0, 0.42)',
+                        boxShadow: '0 0 20px rgba(255, 184, 0, 0.44)',
                       }
                 }
               >
-                {isVip ? 'VIP PASS ACTIVE' : 'UNLOCK VIP · $4.99'}
+                {isVip ? (
+                  <>
+                    <Check className="w-4 h-4" />
+                    <span>VIP PASS ACTIVE</span>
+                  </>
+                ) : (
+                  <span>UNLOCK VIP · $1.99</span>
+                )}
               </button>
             </div>
 
-            {/* BOTTOM CARD: FREE SUPPLY DROP (AdMob Rewarded Flow) */}
-            <div className="relative flex flex-col justify-between rounded-2xl border bg-[#111625]/95 p-3.5 animate-armory-breathe">
-              <div className="flex items-center gap-3">
-                <div className="w-12 h-12 rounded-xl bg-[#00F0FF]/15 border border-[#00F0FF]/60 flex items-center justify-center text-[#00F0FF] shrink-0">
-                  <PackageOpen className="w-6 h-6 animate-armory-crate" />
-                </div>
-                <div className="min-w-0">
-                  <div className="flex items-center gap-2">
-                    <h3 className="font-display text-sm font-extrabold text-white">
-                      FREE SUPPLY DROP
-                    </h3>
-                    <span className="px-1.5 py-0.5 rounded bg-emerald-400/20 text-emerald-300 font-mono text-[9px] font-bold">
-                      +150 C
-                    </span>
+            {/* BOTTOM CARD: FREE SUPPLY DROP */}
+            <div className="relative flex flex-col justify-between rounded-2xl border bg-gradient-to-b from-[#0D1322] to-[#141D33] p-3.5 shadow-[inset_0_1px_0_rgba(255,255,255,0.14)] animate-armory-breathe">
+              <div className="flex items-center justify-between gap-2.5">
+                <div className="flex items-center gap-3 min-w-0">
+                  <div
+                    className="relative w-12 h-12 rounded-xl border border-[#00F0FF]/65 flex items-center justify-center text-[#00F0FF] shrink-0"
+                    style={{
+                      background: 'radial-gradient(circle, rgba(0,240,255,0.28) 0%, rgba(0,240,255,0.08) 72%)',
+                      boxShadow: '0 0 16px rgba(0,240,255,0.25)',
+                    }}
+                  >
+                    <PackageOpen className="w-6 h-6 animate-armory-crate" />
+                    <span className="absolute -top-1 -right-1 w-2.5 h-2.5 rounded-full bg-[#FFB800] shadow-[0_0_8px_#FFB800] animate-ping" />
                   </div>
-                  <p className="mt-0.5 text-[11px] text-slate-300 leading-snug">
-                    {isVip
-                      ? 'VIP Instant Drop · 0-second ad skip ready'
-                      : 'Opt-in AdMob Rewarded Drop · Instant Arena Coins'}
-                  </p>
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-2">
+                      <h3 className="font-display text-sm font-extrabold text-white truncate">
+                        FREE SUPPLY DROP
+                      </h3>
+                    </div>
+                    <div className="mt-0.5 font-mono text-base font-extrabold text-[#FFB800] leading-none">
+                      +150 COINS
+                    </div>
+                    <div className="mt-1 text-[10px] text-slate-300">
+                      {isVip ? 'VIP Instant Cache · 0s wait' : 'Opt-in Rewarded Ad Drop'}
+                    </div>
+                  </div>
                 </div>
+
+                <span className="px-2 py-0.5 rounded-full border border-[#00F0FF]/60 bg-[#00F0FF]/15 text-[#00F0FF] font-mono text-[8.5px] font-bold tracking-wider shrink-0 self-start">
+                  {isVip ? 'VIP 0s' : 'WATCH AD'}
+                </span>
               </div>
 
               <button
                 type="button"
                 onClick={handleSupplyClick}
-                className="w-full h-10 rounded-xl bg-[#00F0FF] hover:bg-cyan-300 text-[#090C14] font-mono text-xs font-extrabold tracking-wider shadow-[0_0_18px_rgba(0,240,255,0.38)] transition-transform active:scale-95"
+                className="w-full h-10 rounded-xl bg-gradient-to-b from-[#66F6FF] to-[#00F0FF] border-b-[3px] border-[#008C96] text-[#090C14] font-mono text-xs font-extrabold tracking-wider shadow-[0_0_18px_rgba(0,240,255,0.42)] animate-pulse transition-transform active:translate-y-0.5"
               >
-                {isVip ? 'CLAIM INSTANT DROP (+150 C)' : 'CLAIM BOOST (+150 C)'}
+                {isVip ? 'CLAIM +150 C · 0s' : 'CLAIM +150 C'}
               </button>
             </div>
           </div>
@@ -894,7 +1061,7 @@ export const ShopScreen: React.FC<ShopScreenProps> = ({
       </div>
 
       {statusBanner && (
-        <div className="pointer-events-none absolute inset-x-4 bottom-4 z-40 rounded-xl border border-[#00F0FF]/70 bg-[#111625]/95 px-3 py-2 text-center font-mono text-[11px] font-semibold text-white shadow-lg">
+        <div className="pointer-events-none absolute inset-x-4 bottom-4 z-40 rounded-xl border border-[#00F0FF]/70 bg-[#0D1322]/95 px-3 py-2 text-center font-mono text-[11px] font-semibold text-white shadow-lg">
           {statusBanner}
         </div>
       )}

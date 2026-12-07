@@ -17,6 +17,7 @@ enum class EngineState {
     HOME,
     PLAYING,
     PAUSED,
+    REVIVE_PROMPT,
     GAME_OVER,
     SHOP
 }
@@ -27,9 +28,9 @@ enum class NodeType(
     val radiusDp: Float,
     val hitRadiusDp: Float
 ) {
-    CYAN(basePoints = 100, coinReward = 1, radiusDp = 10.5f, hitRadiusDp = 22f),
-    GOLD(basePoints = 350, coinReward = 4, radiusDp = 11.2f, hitRadiusDp = 23f),
-    MAGENTA_PULSE(basePoints = 200, coinReward = 2, radiusDp = 11.5f, hitRadiusDp = 24f),
+    CYAN(basePoints = 100, coinReward = 0, radiusDp = 10.5f, hitRadiusDp = 22f),
+    GOLD(basePoints = 350, coinReward = 2, radiusDp = 11.2f, hitRadiusDp = 23f),
+    MAGENTA_PULSE(basePoints = 200, coinReward = 0, radiusDp = 11.5f, hitRadiusDp = 24f),
     RED_HAZARD(basePoints = 0, coinReward = 0, radiusDp = 11.2f, hitRadiusDp = 11.2f)
 }
 
@@ -41,6 +42,7 @@ enum class TempoWave {
 enum class TrailGlow(
     val id: String,
     val displayName: String,
+    val rarity: String,
     val coinCost: Int,
     val previewColor: Int,
     val secondaryColor: Int
@@ -48,6 +50,7 @@ enum class TrailGlow(
     CYBER_CYAN(
         id = "cyber_cyan",
         displayName = "Cyber Cyan",
+        rarity = "STARTER",
         coinCost = 0,
         previewColor = Color.rgb(0, 240, 255),
         secondaryColor = Color.rgb(255, 255, 255)
@@ -55,21 +58,24 @@ enum class TrailGlow(
     SOLAR_FLARE_GOLD(
         id = "solar_flare_gold",
         displayName = "Solar Flare Gold",
-        coinCost = 400,
+        rarity = "RARE",
+        coinCost = 1500,
         previewColor = Color.rgb(255, 184, 0),
         secondaryColor = Color.rgb(255, 107, 0)
     ),
     VOID_PULSE(
         id = "void_pulse",
         displayName = "Void Pulse",
-        coinCost = 800,
+        rarity = "EPIC",
+        coinCost = 3500,
         previewColor = Color.rgb(232, 121, 249),
         secondaryColor = Color.rgb(124, 58, 237)
     ),
     EMERALD_MATRIX(
         id = "emerald_matrix",
         displayName = "Emerald Matrix",
-        coinCost = 1200,
+        rarity = "MYTHIC",
+        coinCost = 7500,
         previewColor = Color.rgb(52, 211, 153),
         secondaryColor = Color.rgb(0, 240, 255)
     );
@@ -107,7 +113,10 @@ data class GameNode(
     var hitRadius: Float,
     var phase: Float,
     var rotation: Float = 0f,
-    var spawnGraceTimer: Float = 0.65f
+    var spawnGraceTimer: Float = 0.65f,
+    var telegraphTimer: Float = 0f,
+    var pulseActiveTimer: Float = 0f,
+    var pulseCooldown: Float = 3.5f + Random.nextFloat() * 3.0f
 )
 
 data class ParticleFX(
@@ -162,7 +171,11 @@ data class LoopFlashFX(
 
 interface MonetizationHost {
     fun requestPurchase(productId: String)
-    fun requestRewardedAction(actionType: RewardedActionType, onGranted: () -> Unit)
+    fun requestRewardedAction(
+        actionType: RewardedActionType,
+        onGranted: () -> Unit,
+        onUnavailable: () -> Unit = {}
+    )
 }
 
 class LoopEngine(
@@ -178,10 +191,10 @@ class LoopEngine(
         context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
     private val lock = Any()
 
-    // Persistent metrics
+    // Persistent metrics (new players start at 50 C)
     var highScore: Int = prefs.getInt(KEY_HIGH_SCORE, 0)
         private set
-    var totalCoins: Int = prefs.getInt(KEY_TOTAL_COINS, 0)
+    var totalCoins: Int = prefs.getInt(KEY_TOTAL_COINS, 50)
         private set
     var runCount: Int = prefs.getInt(KEY_RUN_COUNT, 0)
         private set
@@ -259,6 +272,16 @@ class LoopEngine(
     var mythicActiveThisRun: Boolean = false
         private set
 
+    // High-stakes SYSTEM BREACH revive & post-revive 3s invulnerability shield
+    var reviveCountdownSec: Float = REVIVE_COUNTDOWN_SEC
+        private set
+    var isWaitingForReviveAd: Boolean = false
+        private set
+    var reviveInvulnTimer: Float = 0f
+        private set
+    private var pendingBreachReason: String = "HAZARD COLLISION"
+    private var breachPoint: Point2D? = null
+
     // Tempo wave cycle: 45s escalating hazards + 15s hazard-free Gold Rush
     var waveNumber: Int = 1
         private set
@@ -296,6 +319,10 @@ class LoopEngine(
     val pauseResumeRect = RectF()
     val pausePlayAgainRect = RectF()
     val pauseHomeRect = RectF()
+
+    // SYSTEM BREACH revive overlay touch bounds
+    val reviveWatchAdRect = RectF()
+    val reviveEndRunRect = RectF()
 
     // Game Over touch bounds
     val playAgainRect = RectF()
@@ -454,6 +481,10 @@ class LoopEngine(
         shieldCharges = if (upgradeLevels[ArmoryUpgrade.SHIELD_MATRIX.ordinal] > 0) 1 else 0
         reviveUsedThisRun = false
         coinsDoubledThisRun = false
+        reviveCountdownSec = REVIVE_COUNTDOWN_SEC
+        isWaitingForReviveAd = false
+        reviveInvulnTimer = 0f
+        breachPoint = null
 
         mythicActiveThisRun = mythicArmedForNextRun
         mythicArmedForNextRun = false
@@ -479,8 +510,8 @@ class LoopEngine(
         grazedHazardIds.clear()
         isDrawing = false
         trailTickCount = 0
-        nodeSpawnTimer = 0.35f
-        hazardSpawnTimer = 1.4f
+        nodeSpawnTimer = 0.25f
+        hazardSpawnTimer = 0.85f
 
         runCount += 1
         prefs.edit().putInt(KEY_RUN_COUNT, runCount).apply()
@@ -562,7 +593,7 @@ class LoopEngine(
             GameNode(
                 id = nextNodeId++,
                 pos = Point2D(leftX, topY),
-                vel = Point2D(76f * density, 54f * density),
+                vel = Point2D(48f * density, 35f * density),
                 type = NodeType.RED_HAZARD,
                 radius = hazardR,
                 hitRadius = computeHitRadius(NodeType.RED_HAZARD, hazardR),
@@ -574,7 +605,7 @@ class LoopEngine(
             GameNode(
                 id = nextNodeId++,
                 pos = Point2D(rightX, botY),
-                vel = Point2D(-72f * density, -58f * density),
+                vel = Point2D(-46f * density, -36f * density),
                 type = NodeType.RED_HAZARD,
                 radius = hazardR,
                 hitRadius = computeHitRadius(NodeType.RED_HAZARD, hazardR),
@@ -599,6 +630,10 @@ class LoopEngine(
                 }
                 EngineState.PAUSED -> {
                     state = EngineState.PLAYING
+                    true
+                }
+                EngineState.REVIVE_PROMPT -> {
+                    declineReviveAndEndRun()
                     true
                 }
                 EngineState.GAME_OVER -> {
@@ -643,11 +678,25 @@ class LoopEngine(
 
             // Ambient live background animation on HOME screen
             if (state == EngineState.HOME) {
-                stepNodePhysics(dt, speedScale = 0.65f, freezeHazards = false)
+                stepNodePhysics(dt, speedScale = 0.65f, freezeHazards = false, isHomeShowcase = true)
+                return
+            }
+
+            if (state == EngineState.REVIVE_PROMPT) {
+                if (!isWaitingForReviveAd) {
+                    reviveCountdownSec -= dt
+                    if (reviveCountdownSec <= 0f) {
+                        declineReviveAndEndRun()
+                    }
+                }
                 return
             }
 
             if (state != EngineState.PLAYING) return
+
+            if (reviveInvulnTimer > 0f) {
+                reviveInvulnTimer = max(0f, reviveInvulnTimer - dt)
+            }
 
             if (hitStopTimer > 0f) {
                 hitStopTimer = max(0f, hitStopTimer - dt)
@@ -672,6 +721,7 @@ class LoopEngine(
                 if (cycleElapsedSec >= FULL_CYCLE_SEC) {
                     cycleElapsedSec -= FULL_CYCLE_SEC
                     waveNumber += 1
+                    grantWaveClearCoins()
                 }
 
                 val prevWave = currentWave
@@ -710,18 +760,28 @@ class LoopEngine(
                 if (nodeSpawnTimer <= 0f && nonHazardCount < maxNonHazards) {
                     spawnStandardOrBonusNode()
                     nodeSpawnTimer = if (currentWave == TempoWave.GOLD_RUSH) {
-                        0.34f
+                        0.30f
                     } else {
-                        max(0.45f, 0.95f - waveNumber * 0.05f)
+                        max(0.38f, 0.84f - waveNumber * 0.05f)
                     }
                 }
 
                 if (currentWave == TempoWave.ESCALATING_HAZARDS && feverTimeRemaining <= 0f) {
-                    val hazardCap = min(9, 2 + waveNumber + (cycleElapsedSec / 14f).toInt())
+                    val hazardCap = when {
+                        waveNumber <= 1 -> 3
+                        waveNumber == 2 -> 4
+                        waveNumber == 3 -> 6
+                        waveNumber == 4 -> 7
+                        else -> min(12, 5 + waveNumber)
+                    }
                     hazardSpawnTimer -= dt
                     if (hazardSpawnTimer <= 0f && hazardCount < hazardCap) {
                         spawnHazardNode()
-                        hazardSpawnTimer = max(1.1f, 3.0f - waveNumber * 0.18f)
+                        hazardSpawnTimer = when {
+                            waveNumber <= 1 -> 1.75f
+                            waveNumber <= 3 -> 1.35f
+                            else -> max(0.75f, 1.85f - waveNumber * 0.14f)
+                        }
                     }
                 }
 
@@ -739,7 +799,7 @@ class LoopEngine(
                 }
 
                 if (overloadProgress >= 1f) {
-                    triggerGameOver("ARENA OVERLOAD")
+                    handleDefeatBreach("ARENA OVERLOAD", Point2D(width * 0.5f, height * 0.5f))
                     return
                 }
             }
@@ -747,11 +807,11 @@ class LoopEngine(
             val speedScale = if (isTutorialActive) {
                 0.35f
             } else if (currentWave == TempoWave.GOLD_RUSH) {
-                1.15f
+                1.22f
             } else {
-                1f + (waveNumber - 1) * 0.08f
+                1f + (waveNumber - 1) * 0.12f
             }
-            stepNodePhysics(dt, speedScale = speedScale, freezeHazards = isTutorialActive)
+            stepNodePhysics(dt, speedScale = speedScale, freezeHazards = isTutorialActive, isHomeShowcase = false)
 
             if (isDrawing && lassoPath.isNotEmpty()) {
                 checkActiveLassoHazards()
@@ -759,10 +819,16 @@ class LoopEngine(
         }
     }
 
-    private fun stepNodePhysics(dt: Float, speedScale: Float, freezeHazards: Boolean) {
+    private fun stepNodePhysics(
+        dt: Float,
+        speedScale: Float,
+        freezeHazards: Boolean,
+        isHomeShowcase: Boolean
+    ) {
         val marginX = 16f * density
         val marginTop = 76f * density
         val marginBot = 24f * density
+        val trailTip = if (!isHomeShowcase && isDrawing && lassoPath.isNotEmpty()) lassoPath.last() else null
 
         for (node in nodes) {
             if (node.spawnGraceTimer > 0f) {
@@ -772,9 +838,82 @@ class LoopEngine(
                 continue
             }
 
-            node.pos.x += node.vel.x * dt * speedScale
-            node.pos.y += node.vel.y * dt * speedScale
-            node.rotation = (node.rotation + 75f * dt) % 360f
+            if (!isHomeShowcase && node.type == NodeType.RED_HAZARD) {
+                node.rotation = (node.rotation + 95f * dt) % 360f
+
+                // Ensure every hazard retains steady Wave 1 base velocity (~54-72 dp/s)
+                val curSpd = kotlin.math.sqrt(node.vel.x * node.vel.x + node.vel.y * node.vel.y)
+                if (curSpd < 34f * density) {
+                    val fallbackAngle = (0.35f + Random.nextFloat() * 0.78f) + Random.nextInt(4) * (PI.toFloat() * 0.5f)
+                    val targetSpd = (54f + Random.nextFloat() * 18f) * density
+                    node.vel.x = cos(fallbackAngle) * targetSpd
+                    node.vel.y = sin(fallbackAngle) * targetSpd
+                }
+
+                // Gradual +10% per wave, capped strictly at 1.8x Wave 1 speed
+                val waveMult = min(1.80f, 1.0f + (waveNumber - 1) * 0.10f)
+
+                // Waves 2-3: smooth curved diagonal patrols; Waves 4+: moderate weave, pulses & gentle trail pressure
+                val turnRad = when {
+                    waveNumber <= 1 -> 0f
+                    waveNumber <= 3 -> sin(timeSec * 2.0f + node.phase) * 0.75f * dt
+                    else -> (sin(timeSec * 2.8f + node.phase) + 0.55f * cos(timeSec * 4.6f + node.phase * 1.7f)) * 1.05f * dt
+                }
+                if (turnRad != 0f) {
+                    val c = cos(turnRad)
+                    val s = sin(turnRad)
+                    val nvx = node.vel.x * c - node.vel.y * s
+                    val nvy = node.vel.x * s + node.vel.y * c
+                    node.vel.x = nvx
+                    node.vel.y = nvy
+                }
+
+                var surgeMult = 1.0f
+                if (waveNumber >= 4) {
+                    if (node.telegraphTimer > 0f) {
+                        node.telegraphTimer -= dt
+                        if (node.telegraphTimer <= 0f) {
+                            node.telegraphTimer = 0f
+                            node.pulseActiveTimer = 1.05f
+                        }
+                    } else if (node.pulseActiveTimer > 0f) {
+                        node.pulseActiveTimer = max(0f, node.pulseActiveTimer - dt)
+                    } else {
+                        node.pulseCooldown -= dt
+                        if (node.pulseCooldown <= 0f) {
+                            node.telegraphTimer = 0.85f
+                            node.pulseCooldown = 2.8f + Random.nextFloat() * 2.0f
+                        }
+                    }
+
+                    // Soft homing pressure toward active loop trails without snapping
+                    if (trailTip != null && node.spawnGraceTimer <= 0f) {
+                        val dx = trailTip.x - node.pos.x
+                        val dy = trailTip.y - node.pos.y
+                        val dist = kotlin.math.sqrt(dx * dx + dy * dy)
+                        if (dist in (28f * density)..(185f * density)) {
+                            val pull = 14f * density
+                            node.vel.x += (dx / dist) * pull * dt
+                            node.vel.y += (dy / dist) * pull * dt
+                            val maxBaseSpd = 72f * density
+                            val spdAfterPull = kotlin.math.sqrt(node.vel.x * node.vel.x + node.vel.y * node.vel.y)
+                            if (spdAfterPull > maxBaseSpd) {
+                                node.vel.x = (node.vel.x / spdAfterPull) * maxBaseSpd
+                                node.vel.y = (node.vel.y / spdAfterPull) * maxBaseSpd
+                            }
+                        }
+                    }
+                    surgeMult = 1f + 0.08f * sin(timeSec * 3.6f + node.phase)
+                }
+
+                val moveMult = min(1.80f, waveMult * surgeMult)
+                node.pos.x += node.vel.x * dt * moveMult
+                node.pos.y += node.vel.y * dt * moveMult
+            } else {
+                node.pos.x += node.vel.x * dt * speedScale
+                node.pos.y += node.vel.y * dt * speedScale
+                node.rotation = (node.rotation + 75f * dt) % 360f
+            }
 
             if (node.pos.x < marginX + node.radius) {
                 node.pos.x = marginX + node.radius
@@ -818,6 +957,10 @@ class LoopEngine(
                 }
                 EngineState.PAUSED -> {
                     handlePauseTouch(x, y)
+                    return
+                }
+                EngineState.REVIVE_PROMPT -> {
+                    handleRevivePromptTouch(x, y)
                     return
                 }
                 EngineState.GAME_OVER -> {
@@ -954,25 +1097,51 @@ class LoopEngine(
         }
     }
 
+    private fun handleRevivePromptTouch(x: Float, y: Float) {
+        if (isWaitingForReviveAd) return
+        when {
+            !reviveWatchAdRect.isEmpty && reviveWatchAdRect.contains(x, y) -> {
+                isWaitingForReviveAd = true
+                monetizationHost.requestRewardedAction(
+                    actionType = RewardedActionType.REVIVE,
+                    onGranted = {
+                        grantReviveInternal()
+                    },
+                    onUnavailable = {
+                        synchronized(lock) {
+                            isWaitingForReviveAd = false
+                        }
+                    }
+                )
+            }
+            !reviveEndRunRect.isEmpty && reviveEndRunRect.contains(x, y) -> {
+                declineReviveAndEndRun()
+            }
+        }
+    }
+
     private fun handleGameOverTouch(x: Float, y: Float) {
         when {
             playAgainRect.contains(x, y) -> startNewRunInternal(forceTutorial = false)
             gameOverHomeRect.contains(x, y) -> initHomeShowcaseInternal()
             gameOverShopRect.contains(x, y) -> openShopInternal()
             !reviveUsedThisRun && !reviveAdRect.isEmpty && reviveAdRect.contains(x, y) -> {
-                monetizationHost.requestRewardedAction(RewardedActionType.REVIVE) {
-                    grantReviveInternal()
-                }
+                monetizationHost.requestRewardedAction(
+                    actionType = RewardedActionType.REVIVE,
+                    onGranted = { grantReviveInternal() }
+                )
             }
             !coinsDoubledThisRun && runCoins > 0 && !doubleCoinsAdRect.isEmpty && doubleCoinsAdRect.contains(x, y) -> {
-                monetizationHost.requestRewardedAction(RewardedActionType.DOUBLE_COINS) {
-                    grantDoubleCoinsInternal()
-                }
+                monetizationHost.requestRewardedAction(
+                    actionType = RewardedActionType.DOUBLE_COINS,
+                    onGranted = { grantDoubleCoinsInternal() }
+                )
             }
             !mythicArmedForNextRun && !mythicUpgradeGameOverRect.isEmpty && mythicUpgradeGameOverRect.contains(x, y) -> {
-                monetizationHost.requestRewardedAction(RewardedActionType.MYTHIC_UPGRADE) {
-                    grantMythicUpgradeInternal()
-                }
+                monetizationHost.requestRewardedAction(
+                    actionType = RewardedActionType.MYTHIC_UPGRADE,
+                    onGranted = { grantMythicUpgradeInternal() }
+                )
             }
         }
     }
@@ -1059,46 +1228,60 @@ class LoopEngine(
 
     private fun grantReviveInternal() {
         synchronized(lock) {
-            if (state != EngineState.GAME_OVER || reviveUsedThisRun) return
+            if ((state != EngineState.REVIVE_PROMPT && state != EngineState.GAME_OVER) || reviveUsedThisRun) {
+                isWaitingForReviveAd = false
+                return
+            }
+            val wasAlreadyGameOver = state == EngineState.GAME_OVER
             reviveUsedThisRun = true
+            isWaitingForReviveAd = false
             state = EngineState.PLAYING
+            reviveInvulnTimer = 3.0f
             overloadProgress = min(overloadProgress, 0.30f)
             lassoPath.clear()
             isDrawing = false
             grazedHazardIds.clear()
 
-            for (node in nodes) {
-                if (node.type == NodeType.RED_HAZARD) {
-                    node.type = NodeType.GOLD
-                    val vr = computeVisualRadius(NodeType.GOLD)
-                    node.radius = vr
-                    node.hitRadius = computeHitRadius(NodeType.GOLD, vr)
-                    node.spawnGraceTimer = 1.5f
-                    spawnBurst(node.pos.x, node.pos.y, Color.rgb(255, 184, 0), 12)
+            if (wasAlreadyGameOver && runCoins > 0) {
+                // Unbank runCoins back into risk if revived from Game Over fallback
+                totalCoins = max(0, totalCoins - runCoins)
+                prefs.edit().putInt(KEY_TOTAL_COINS, totalCoins).apply()
+            }
+
+            val blastCenter = breachPoint ?: Point2D(width * 0.5f, height * 0.5f)
+            val blastRadius = max(width * 0.65f, 220f * density)
+            val blastRadiusSq = blastRadius * blastRadius
+
+            // Clear nearby red hazards with a cyan shockwave burst
+            for (i in nodes.size - 1 downTo 0) {
+                val node = nodes[i]
+                if (node.type == NodeType.RED_HAZARD && node.pos.distanceSqTo(blastCenter) <= blastRadiusSq) {
+                    spawnBurst(node.pos.x, node.pos.y, Color.rgb(0, 240, 255), 16)
+                    nodes.removeAt(i)
                 }
             }
 
             shockwaves.add(
                 ShockwaveFX(
-                    x = width * 0.5f,
-                    y = height * 0.5f,
+                    x = blastCenter.x,
+                    y = blastCenter.y,
                     radius = 12f,
-                    maxRadius = width * 0.7f,
-                    color = Color.rgb(255, 184, 0),
-                    life = 0.5f,
-                    maxLife = 0.5f
+                    maxRadius = blastRadius,
+                    color = Color.rgb(0, 240, 255),
+                    life = 0.55f,
+                    maxLife = 0.55f
                 )
             )
             callouts.add(
                 FloatingCallout(
-                    text = "REVIVED!",
+                    text = "SHIELD ACTIVE · 3s",
                     x = width * 0.5f,
                     y = height * 0.36f,
                     vy = -30f * density,
-                    color = Color.rgb(255, 184, 0),
-                    life = 1.1f,
-                    maxLife = 1.1f,
-                    scale = 1.3f
+                    color = Color.rgb(0, 240, 255),
+                    life = 1.2f,
+                    maxLife = 1.2f,
+                    scale = 1.25f
                 )
             )
             soundManager.playFeverFanfare()
@@ -1146,8 +1329,16 @@ class LoopEngine(
             if (node.type != NodeType.RED_HAZARD || node.spawnGraceTimer > 0f) continue
 
             val distSq = pointToSegmentDistanceSq(node.pos, segA, segB)
-            val lethalRadius = node.radius + 2.5f * density
+            val pulseMult = if (node.pulseActiveTimer > 0f) 1.55f else 1f
+            val lethalRadius = node.radius * pulseMult + 2.5f * density
             if (distSq <= lethalRadius * lethalRadius) {
+                if (reviveInvulnTimer > 0f) {
+                    // 3-second post-revive invulnerability shield ignores collision cleanly
+                    if (grazedHazardIds.add(node.id)) {
+                        spawnBurst(node.pos.x, node.pos.y, Color.rgb(0, 240, 255), 10)
+                    }
+                    continue
+                }
                 if (shieldCharges > 0) {
                     shieldCharges -= 1
                     val shieldLvl = upgradeLevels[ArmoryUpgrade.SHIELD_MATRIX.ordinal]
@@ -1156,6 +1347,8 @@ class LoopEngine(
                     node.radius = vr
                     node.hitRadius = computeHitRadius(NodeType.GOLD, vr)
                     node.spawnGraceTimer = 1.2f + shieldLvl * 0.25f
+                    node.telegraphTimer = 0f
+                    node.pulseActiveTimer = 0f
                     spawnBurst(node.pos.x, node.pos.y, Color.rgb(0, 240, 255), 22)
                     shockwaves.add(
                         ShockwaveFX(
@@ -1184,12 +1377,31 @@ class LoopEngine(
                     hapticManager.vibrateLoopClosure()
                     return false
                 }
+
+                // Deduct 15% of current unbanked runCoins on hazard collision
+                if (runCoins > 0) {
+                    val penalty = max(1, ceil(runCoins * 0.15f).toInt())
+                    runCoins = max(0, runCoins - penalty)
+                    callouts.add(
+                        FloatingCallout(
+                            text = "-$penalty C",
+                            x = node.pos.x,
+                            y = node.pos.y - 16f * density,
+                            vy = -38f * density,
+                            color = Color.rgb(255, 59, 92),
+                            life = 1.0f,
+                            maxLife = 1.0f,
+                            scale = 1.15f
+                        )
+                    )
+                }
+
                 spawnBurst(node.pos.x, node.pos.y, Color.rgb(255, 59, 92), 28)
-                triggerGameOver("HAZARD COLLISION")
+                handleDefeatBreach("HAZARD COLLISION", node.pos.copyPt())
                 return true
             }
 
-            val grazeOuter = node.radius + grazeDistance
+            val grazeOuter = node.radius * pulseMult + grazeDistance
             if (distSq <= grazeOuter * grazeOuter && grazedHazardIds.add(node.id)) {
                 val mythicScoreMult = if (mythicActiveThisRun) 1.5f else 1f
                 val grazeBonus = (75 * combo * mythicScoreMult).toInt()
@@ -1312,27 +1524,38 @@ class LoopEngine(
         val upgradeCoinMult = 1f + coinSurgeLvl * 0.15f
 
         var rawPoints = 0
-        var baseCoins = 0
+        var goldCount = 0
 
         for (n in poppedAll) {
             rawPoints += n.type.basePoints
-            baseCoins += n.type.coinReward
+            if (n.type == NodeType.GOLD) {
+                goldCount++
+            }
             spawnBurst(n.pos.x, n.pos.y, colorForNodeType(n.type), 16)
         }
 
         val totalGain = (rawPoints * combo * feverMultiplier * mythicScoreMult * upgradeScoreMult).toInt()
-        val coinsEarned = ceil(baseCoins * feverMultiplier * vipCoinMultiplier * upgradeCoinMult).toInt()
+
+        // Tighter skill-based coin drops: exclusively from Gold stars or 5x+ combo chains (+1 C to +3 C scaled)
+        val comboCoinBase = when {
+            combo >= 12 -> 3
+            combo >= 8 -> 2
+            combo >= 5 -> 1
+            else -> 0
+        }
+        val rawCoinDrops = goldCount + comboCoinBase
+        val coinsEarned = if (rawCoinDrops > 0) {
+            ceil(rawCoinDrops * vipCoinMultiplier * upgradeCoinMult).toInt().coerceAtLeast(1)
+        } else {
+            0
+        }
 
         score += totalGain
         runCoins += coinsEarned
-        totalCoins += coinsEarned
         if (score > highScore) {
             highScore = score
+            prefs.edit().putInt(KEY_HIGH_SCORE, highScore).apply()
         }
-        prefs.edit()
-            .putInt(KEY_HIGH_SCORE, highScore)
-            .putInt(KEY_TOTAL_COINS, totalCoins)
-            .apply()
 
         val overloadDrain = 0.14f + totalPopped * 0.055f
         overloadProgress = max(0f, overloadProgress - overloadDrain)
@@ -1363,6 +1586,7 @@ class LoopEngine(
         val label = buildString {
             append("+").append(totalGain)
             if (combo > 1) append(" x").append(combo)
+            if (coinsEarned > 0) append(" · +").append(coinsEarned).append("C")
             if (hadChainReaction) append(" ZAP!")
         }
         callouts.add(
@@ -1371,7 +1595,7 @@ class LoopEngine(
                 x = centroid.x,
                 y = centroid.y,
                 vy = -52f * density,
-                color = if (totalPopped >= 3) Color.rgb(255, 184, 0) else Color.WHITE,
+                color = if (coinsEarned > 0 || totalPopped >= 3) Color.rgb(255, 184, 0) else Color.WHITE,
                 life = 0.92f,
                 maxLife = 0.92f,
                 scale = if (totalPopped >= 3) 1.22f else 1f
@@ -1384,6 +1608,26 @@ class LoopEngine(
         lassoPath.clear()
         isDrawing = false
         grazedHazardIds.clear()
+    }
+
+    private fun grantWaveClearCoins() {
+        val coinSurgeLvl = upgradeLevels[ArmoryUpgrade.COIN_SURGE.ordinal]
+        val vipCoinMultiplier = if (monetizationManager.isVip()) 1.25f else 1f
+        val upgradeCoinMult = 1f + coinSurgeLvl * 0.15f
+        val waveCoins = ceil(2f * vipCoinMultiplier * upgradeCoinMult).toInt().coerceIn(2, 5)
+        runCoins += waveCoins
+        callouts.add(
+            FloatingCallout(
+                text = "WAVE CLEAR +$waveCoins C",
+                x = width * 0.5f,
+                y = height * 0.25f,
+                vy = -30f * density,
+                color = Color.rgb(255, 184, 0),
+                life = 1.25f,
+                maxLife = 1.25f,
+                scale = 1.2f
+            )
+        )
     }
 
     private fun addFeverCharge(delta: Float) {
@@ -1423,14 +1667,40 @@ class LoopEngine(
         )
     }
 
-    private fun triggerGameOver(reason: String) {
+    private fun handleDefeatBreach(reason: String, hitPos: Point2D) {
+        isDrawing = false
+        lassoPath.clear()
+        grazedHazardIds.clear()
+        shakeAmplitude = 18f * density
+        soundManager.playGameOverThud()
+        hapticManager.vibrateCollision()
+
+        if (!reviveUsedThisRun) {
+            pendingBreachReason = reason
+            breachPoint = hitPos
+            reviveCountdownSec = REVIVE_COUNTDOWN_SEC
+            isWaitingForReviveAd = false
+            state = EngineState.REVIVE_PROMPT
+        } else {
+            finalizeGameOver(reason)
+        }
+    }
+
+    private fun declineReviveAndEndRun() {
+        isWaitingForReviveAd = false
+        finalizeGameOver(pendingBreachReason)
+    }
+
+    private fun finalizeGameOver(reason: String) {
         state = EngineState.GAME_OVER
         gameOverReason = reason
         isDrawing = false
         lassoPath.clear()
         grazedHazardIds.clear()
-        shakeAmplitude = 18f * density
 
+        if (runCoins > 0) {
+            totalCoins += runCoins
+        }
         if (score > highScore) {
             highScore = score
         }
@@ -1438,9 +1708,6 @@ class LoopEngine(
             .putInt(KEY_HIGH_SCORE, highScore)
             .putInt(KEY_TOTAL_COINS, totalCoins)
             .apply()
-
-        soundManager.playGameOverThud()
-        hapticManager.vibrateCollision()
     }
 
     private fun spawnStandardOrBonusNode() {
@@ -1458,11 +1725,11 @@ class LoopEngine(
                 else NodeType.CYAN
             }
             roll < 0.14f -> NodeType.MAGENTA_PULSE
-            roll < 0.32f -> NodeType.GOLD
+            roll < 0.30f -> NodeType.GOLD
             else -> NodeType.CYAN
         }
 
-        val speed = (28f + Random.nextFloat() * 38f) * density
+        val speed = (34f + Random.nextFloat() * 42f) * density
         val angle = Random.nextFloat() * 2f * PI.toFloat()
         val vr = computeVisualRadius(type)
         nodes.add(
@@ -1479,14 +1746,35 @@ class LoopEngine(
     }
 
     private fun spawnHazardNode() {
-        val marginX = 30f * density
-        val marginTop = 88f * density
-        val marginBot = 38f * density
-        val x = marginX + Random.nextFloat() * max(40f, width - marginX * 2f)
-        val y = marginTop + Random.nextFloat() * max(40f, height - marginTop - marginBot)
+        val marginX = 32f * density
+        val marginTop = 94f * density
+        val marginBot = 42f * density
+        val minSpacing = if (waveNumber <= 2) {
+            max(84f * density, width * 0.24f)
+        } else {
+            max(54f * density, width * 0.16f)
+        }
+        val minSpacingSq = minSpacing * minSpacing
 
-        val speed = (72f + Random.nextFloat() * 48f) * density
-        val angle = Random.nextFloat() * 2f * PI.toFloat()
+        var x = marginX + Random.nextFloat() * max(40f, width - marginX * 2f)
+        var y = marginTop + Random.nextFloat() * max(40f, height - marginTop - marginBot)
+
+        // Pick well-spaced hazard spawn coordinate
+        for (attempt in 0 until 8) {
+            val cx = marginX + Random.nextFloat() * max(40f, width - marginX * 2f)
+            val cy = marginTop + Random.nextFloat() * max(40f, height - marginTop - marginBot)
+            val candidate = Point2D(cx, cy)
+            val tooClose = nodes.any {
+                it.type == NodeType.RED_HAZARD && it.pos.distanceSqTo(candidate) < minSpacingSq
+            }
+            x = cx
+            y = cy
+            if (!tooClose) break
+        }
+
+        // Fair, readable Wave 1 base speed (~54-72 dp/s, crossing arena in ~3.5-4.5s)
+        val speed = (54f + Random.nextFloat() * 18f) * density
+        val angle = (0.35f + Random.nextFloat() * 0.78f) + Random.nextInt(4) * (PI.toFloat() * 0.5f)
         val vr = computeVisualRadius(NodeType.RED_HAZARD)
         nodes.add(
             GameNode(
@@ -1746,5 +2034,6 @@ class LoopEngine(
         private const val ESCALATING_WAVE_SEC = 45f
         private const val GOLD_RUSH_WAVE_SEC = 15f
         private const val FULL_CYCLE_SEC = ESCALATING_WAVE_SEC + GOLD_RUSH_WAVE_SEC
+        const val REVIVE_COUNTDOWN_SEC = 5.0f
     }
 }

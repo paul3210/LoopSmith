@@ -36,7 +36,7 @@ const FILE_META: Record<
   },
   'LoopEngine.kt': {
     group: 'Core Gameplay (Kotlin)',
-    summary: 'HOME/PLAYING/PAUSED/GAME_OVER/SHOP states, Armory upgrades & skins, tutorial, physics, and ray-casting',
+    summary: 'HOME/PLAYING/PAUSED/REVIVE_PROMPT/GAME_OVER/SHOP states, wave hazard scaling, skill-based coin economy & ray-casting',
     order: 4,
   },
   'GameView.kt': {

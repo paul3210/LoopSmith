@@ -29,7 +29,7 @@ import {
 
 type NodeType = 'CYAN' | 'GOLD' | 'MAGENTA_PULSE' | 'RED_HAZARD';
 type TempoWave = 'ESCALATING_HAZARDS' | 'GOLD_RUSH';
-type EngineState = 'HOME' | 'PLAYING' | 'PAUSED' | 'GAME_OVER';
+type EngineState = 'HOME' | 'PLAYING' | 'PAUSED' | 'REVIVE_PROMPT' | 'GAME_OVER';
 
 interface GameNode {
   id: number;
@@ -41,6 +41,9 @@ interface GameNode {
   phase: number;
   rotation: number;
   spawnGrace: number;
+  telegraphTimer: number;
+  pulseActiveTimer: number;
+  pulseCooldown: number;
 }
 
 interface Particle {
@@ -153,6 +156,17 @@ function loadArmoryUpgrades(): Record<ArmoryUpgradeId, number> {
   }
 }
 
+function loadInitialCoins(): number {
+  try {
+    const raw = localStorage.getItem(KEY_COINS);
+    if (raw === null) return 50;
+    const parsed = Number(raw);
+    return Number.isFinite(parsed) && parsed >= 0 ? parsed : 50;
+  } catch {
+    return 50;
+  }
+}
+
 export const LoopSmithCanvas: React.FC = () => {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const [muted, setMuted] = useState(false);
@@ -171,12 +185,15 @@ export const LoopSmithCanvas: React.FC = () => {
     state: 'HOME' as EngineState,
     score: 0,
     highScore: Number(localStorage.getItem(KEY_HIGH) || '0'),
-    totalCoins: Number(localStorage.getItem(KEY_COINS) || '0'),
+    totalCoins: loadInitialCoins(),
     sparks: Number(localStorage.getItem(KEY_SPARKS) || '0'),
     runCount: Number(localStorage.getItem(KEY_RUNS) || '0'),
     runCoins: 0,
     combo: 1,
     shieldCharges: 0,
+    reviveInvuln: 0,
+    reviveCountdown: 5,
+    reviveUsedThisRun: false,
     overload: 0,
     fever: 0,
     feverTime: 0,
@@ -198,7 +215,7 @@ export const LoopSmithCanvas: React.FC = () => {
     shakeAmp: 0,
     score: 0,
     highScore: Number(localStorage.getItem(KEY_HIGH) || '0'),
-    totalCoins: Number(localStorage.getItem(KEY_COINS) || '0'),
+    totalCoins: loadInitialCoins(),
     sparks: Number(localStorage.getItem(KEY_SPARKS) || '0'),
     runCount: Number(localStorage.getItem(KEY_RUNS) || '0'),
     hasSeenTutorial: localStorage.getItem(KEY_TUTORIAL) === 'true',
@@ -210,6 +227,11 @@ export const LoopSmithCanvas: React.FC = () => {
     isVip: localStorage.getItem(KEY_VIP) === 'true',
     upgrades: loadArmoryUpgrades(),
     shieldCharges: 0,
+    reviveUsedThisRun: false,
+    reviveInvuln: 0,
+    reviveCountdown: 5,
+    pendingBreachReason: 'HAZARD COLLISION',
+    breachPoint: { x: 195, y: 357 } as Vec2,
     runCoins: 0,
     combo: 1,
     comboTimer: 0,
@@ -221,8 +243,8 @@ export const LoopSmithCanvas: React.FC = () => {
     cycleElapsed: 0,
     waveRemaining: 45,
     gameOverReason: '',
-    nodeTimer: 0.3,
-    hazardTimer: 1.2,
+    nodeTimer: 0.25,
+    hazardTimer: 0.85,
     isDrawing: false,
     tickCount: 0,
     grazedIds: new Set<number>(),
@@ -267,6 +289,9 @@ export const LoopSmithCanvas: React.FC = () => {
       runCoins: s.runCoins,
       combo: s.combo,
       shieldCharges: s.shieldCharges,
+      reviveInvuln: s.reviveInvuln,
+      reviveCountdown: s.reviveCountdown,
+      reviveUsedThisRun: s.reviveUsedThisRun,
       overload: s.overload,
       fever: s.fever,
       feverTime: s.feverTime,
@@ -350,7 +375,7 @@ export const LoopSmithCanvas: React.FC = () => {
           : r < 0.32
             ? 'GOLD'
             : 'CYAN';
-    const speed = 28 + Math.random() * 38;
+    const speed = 34 + Math.random() * 42;
     const a = Math.random() * Math.PI * 2;
     const vr = computeVisualRadius(type, s.width);
     s.nodes.push({
@@ -363,17 +388,32 @@ export const LoopSmithCanvas: React.FC = () => {
       phase: Math.random() * 6.28,
       rotation: 0,
       spawnGrace: 0.65,
+      telegraphTimer: 0,
+      pulseActiveTimer: 0,
+      pulseCooldown: 3.5,
     });
   };
 
   const spawnHazard = (s: typeof simRef.current) => {
-    const mx = 30;
-    const top = 76;
-    const bot = 36;
-    const x = mx + Math.random() * Math.max(40, s.width - mx * 2);
-    const y = top + Math.random() * Math.max(40, s.height - top - bot);
-    const speed = 72 + Math.random() * 48;
-    const a = Math.random() * Math.PI * 2;
+    const mx = 32;
+    const top = 84;
+    const bot = 40;
+    const minSpacing = s.waveNumber <= 2 ? Math.max(84, s.width * 0.24) : Math.max(54, s.width * 0.16);
+    const minSpacingSq = minSpacing * minSpacing;
+    let x = mx + Math.random() * Math.max(40, s.width - mx * 2);
+    let y = top + Math.random() * Math.max(40, s.height - top - bot);
+    for (let attempt = 0; attempt < 8; attempt++) {
+      const cx = mx + Math.random() * Math.max(40, s.width - mx * 2);
+      const cy = top + Math.random() * Math.max(40, s.height - top - bot);
+      const tooClose = s.nodes.some(
+        (n) => n.type === 'RED_HAZARD' && (n.pos.x - cx) ** 2 + (n.pos.y - cy) ** 2 < minSpacingSq
+      );
+      x = cx;
+      y = cy;
+      if (!tooClose) break;
+    }
+    const speed = s.state === 'HOME' ? 50 + Math.random() * 18 : 54 + Math.random() * 18;
+    const a = 0.35 + Math.random() * 0.78 + Math.floor(Math.random() * 4) * (Math.PI * 0.5);
     const vr = computeVisualRadius('RED_HAZARD', s.width);
     s.nodes.push({
       id: s.nextId++,
@@ -385,6 +425,9 @@ export const LoopSmithCanvas: React.FC = () => {
       phase: Math.random() * 6.28,
       rotation: 0,
       spawnGrace: 0.65,
+      telegraphTimer: 0,
+      pulseActiveTimer: 0,
+      pulseCooldown: 3.5 + Math.random() * 3.0,
     });
   };
 
@@ -461,6 +504,9 @@ export const LoopSmithCanvas: React.FC = () => {
       s.combo = 1;
       s.comboTimer = 0;
       s.shieldCharges = s.upgrades.shield_matrix > 0 ? 1 : 0;
+      s.reviveUsedThisRun = false;
+      s.reviveInvuln = 0;
+      s.reviveCountdown = 5;
       s.overload = 0;
       s.fever = 0;
       s.feverTime = 0;
@@ -479,6 +525,8 @@ export const LoopSmithCanvas: React.FC = () => {
       s.callouts = [];
       s.grazedIds.clear();
       s.isDrawing = false;
+      s.nodeTimer = 0.25;
+      s.hazardTimer = 0.85;
       s.runCount += 1;
       localStorage.setItem(KEY_RUNS, String(s.runCount));
 
@@ -506,6 +554,9 @@ export const LoopSmithCanvas: React.FC = () => {
           phase: 0.2,
           rotation: 0,
           spawnGrace: 0,
+          telegraphTimer: 0,
+          pulseActiveTimer: 0,
+          pulseCooldown: 3.5,
         });
         s.nodes.push({
           id: s.nextId++,
@@ -517,29 +568,38 @@ export const LoopSmithCanvas: React.FC = () => {
           phase: 1.8,
           rotation: 0,
           spawnGrace: 0,
+          telegraphTimer: 0,
+          pulseActiveTimer: 0,
+          pulseCooldown: 3.5,
         });
         for (let i = 0; i < 4; i++) spawnStandardOrBonus(s);
         s.nodes.push({
           id: s.nextId++,
           pos: { x: Math.max(36, cx - cellW * 1.9), y: Math.max(92, cy - cellW * 2.1) },
-          vel: { x: 76, y: 54 },
+          vel: { x: 48, y: 35 },
           type: 'RED_HAZARD',
           radius: hazardR,
           hitRadius: computeHitRadius('RED_HAZARD', hazardR),
           phase: 0.5,
           rotation: 0,
           spawnGrace: 0,
+          telegraphTimer: 0,
+          pulseActiveTimer: 0,
+          pulseCooldown: 3.5,
         });
         s.nodes.push({
           id: s.nextId++,
           pos: { x: Math.min(s.width - 36, cx + cellW * 1.9), y: Math.min(s.height - 60, cy + cellW * 2.1) },
-          vel: { x: -72, y: -58 },
+          vel: { x: -46, y: -36 },
           type: 'RED_HAZARD',
           radius: hazardR,
           hitRadius: computeHitRadius('RED_HAZARD', hazardR),
           phase: 2.4,
           rotation: 0,
           spawnGrace: 0,
+          telegraphTimer: 0,
+          pulseActiveTimer: 0,
+          pulseCooldown: 3.5,
         });
       } else {
         for (let i = 0; i < 6; i++) spawnStandardOrBonus(s);
@@ -550,24 +610,99 @@ export const LoopSmithCanvas: React.FC = () => {
     [syncHud]
   );
 
-  const triggerGameOver = useCallback(
+  const finalizeGameOver = useCallback(
     (s: typeof simRef.current, reason: string) => {
       s.state = 'GAME_OVER';
       s.gameOverReason = reason;
       s.isDrawing = false;
       s.lasso = [];
       s.grazedIds.clear();
-      s.shakeAmp = 18;
+      if (s.runCoins > 0) {
+        s.totalCoins += s.runCoins;
+      }
       if (s.score > s.highScore) {
         s.highScore = s.score;
       }
       localStorage.setItem(KEY_HIGH, String(s.highScore));
       localStorage.setItem(KEY_COINS, String(s.totalCoins));
-      webSoundEngine.playGameOverThud();
       syncHud();
     },
     [syncHud]
   );
+
+  const handleDefeatBreach = useCallback(
+    (s: typeof simRef.current, reason: string, hitPos: Vec2) => {
+      s.isDrawing = false;
+      s.lasso = [];
+      s.grazedIds.clear();
+      s.shakeAmp = 18;
+      webSoundEngine.playGameOverThud();
+
+      if (!s.reviveUsedThisRun) {
+        s.pendingBreachReason = reason;
+        s.breachPoint = { x: hitPos.x, y: hitPos.y };
+        s.reviveCountdown = 5;
+        s.state = 'REVIVE_PROMPT';
+        syncHud();
+      } else {
+        finalizeGameOver(s, reason);
+      }
+    },
+    [finalizeGameOver, syncHud]
+  );
+
+  const handleAcceptRevive = useCallback(() => {
+    const s = simRef.current;
+    if (s.state !== 'REVIVE_PROMPT' || s.reviveUsedThisRun) return;
+    s.reviveUsedThisRun = true;
+    s.state = 'PLAYING';
+    s.reviveInvuln = 3.0;
+    s.overload = Math.min(s.overload, 0.3);
+    s.lasso = [];
+    s.isDrawing = false;
+    s.grazedIds.clear();
+
+    const blastCenter = s.breachPoint;
+    const blastRadius = Math.max(s.width * 0.65, 220);
+    const blastSq = blastRadius * blastRadius;
+    for (let i = s.nodes.length - 1; i >= 0; i--) {
+      const n = s.nodes[i];
+      if (
+        n.type === 'RED_HAZARD' &&
+        (n.pos.x - blastCenter.x) ** 2 + (n.pos.y - blastCenter.y) ** 2 <= blastSq
+      ) {
+        spawnBurst(s, n.pos.x, n.pos.y, '#00F0FF', 16);
+        s.nodes.splice(i, 1);
+      }
+    }
+    s.shockwaves.push({
+      x: blastCenter.x,
+      y: blastCenter.y,
+      radius: 12,
+      maxRadius: blastRadius,
+      color: '#00F0FF',
+      life: 0.55,
+      maxLife: 0.55,
+    });
+    s.callouts.push({
+      text: 'SHIELD ACTIVE · 3s',
+      x: s.width * 0.5,
+      y: s.height * 0.36,
+      vy: -30,
+      color: '#00F0FF',
+      life: 1.2,
+      maxLife: 1.2,
+      scale: 1.25,
+    });
+    webSoundEngine.playFeverFanfare();
+    syncHud();
+  }, [syncHud]);
+
+  const handleDeclineRevive = useCallback(() => {
+    const s = simRef.current;
+    if (s.state !== 'REVIVE_PROMPT') return;
+    finalizeGameOver(s, s.pendingBreachReason);
+  }, [finalizeGameOver]);
 
   useEffect(() => {
     initHomeShowcase();
@@ -621,12 +756,23 @@ export const LoopSmithCanvas: React.FC = () => {
       for (const n of s.nodes) {
         if (n.type !== 'RED_HAZARD' || n.spawnGrace > 0) continue;
         const dSq = pointToSegmentDistanceSq(n.pos, a, b);
-        if (dSq <= (n.radius + 2.5) ** 2) {
+        const pulseMult = n.pulseActiveTimer > 0 ? 1.55 : 1;
+        const lethalRadius = n.radius * pulseMult + 2.5;
+        if (dSq <= lethalRadius * lethalRadius) {
+          if (s.reviveInvuln > 0) {
+            if (!s.grazedIds.has(n.id)) {
+              s.grazedIds.add(n.id);
+              spawnBurst(s, n.pos.x, n.pos.y, '#00F0FF', 10);
+            }
+            continue;
+          }
           if (s.shieldCharges > 0) {
             s.shieldCharges -= 1;
             n.type = 'GOLD';
             n.radius = computeVisualRadius('GOLD', s.width);
             n.hitRadius = computeHitRadius('GOLD', n.radius);
+            n.telegraphTimer = 0;
+            n.pulseActiveTimer = 0;
             s.shockwaves.push({
               x: n.pos.x,
               y: n.pos.y,
@@ -651,11 +797,27 @@ export const LoopSmithCanvas: React.FC = () => {
             syncHud();
             return false;
           }
+
+          if (s.runCoins > 0) {
+            const penalty = Math.max(1, Math.ceil(s.runCoins * 0.15));
+            s.runCoins = Math.max(0, s.runCoins - penalty);
+            s.callouts.push({
+              text: `-${penalty} C`,
+              x: n.pos.x,
+              y: n.pos.y - 16,
+              vy: -38,
+              color: '#FF3B5C',
+              life: 1.0,
+              maxLife: 1.0,
+              scale: 1.15,
+            });
+          }
+
           spawnBurst(s, n.pos.x, n.pos.y, '#FF3B5C', 28);
-          triggerGameOver(s, 'HAZARD COLLISION');
+          handleDefeatBreach(s, 'HAZARD COLLISION', n.pos);
           return true;
         }
-        if (dSq <= (n.radius + 18) ** 2 && !s.grazedIds.has(n.id)) {
+        if (dSq <= (n.radius * pulseMult + 18) ** 2 && !s.grazedIds.has(n.id)) {
           s.grazedIds.add(n.id);
           s.score += 75 * s.combo;
           addFever(s, 0.06);
@@ -675,16 +837,98 @@ export const LoopSmithCanvas: React.FC = () => {
       return false;
     };
 
-    const stepNodes = (s: typeof simRef.current, dt: number, speedScale: number, freezeHazards: boolean) => {
+    const stepNodes = (
+      s: typeof simRef.current,
+      dt: number,
+      speedScale: number,
+      freezeHazards: boolean,
+      isHomeShowcase: boolean
+    ) => {
       const mx = 14;
       const top = 68;
       const bot = 24;
+      const trailTip = !isHomeShowcase && s.isDrawing && s.lasso.length > 0 ? s.lasso[s.lasso.length - 1] : null;
       for (const n of s.nodes) {
         if (n.spawnGrace > 0) n.spawnGrace = Math.max(0, n.spawnGrace - dt);
         if (freezeHazards && n.type === 'RED_HAZARD') continue;
-        n.pos.x += n.vel.x * dt * speedScale;
-        n.pos.y += n.vel.y * dt * speedScale;
-        n.rotation = (n.rotation + 75 * dt) % 360;
+
+        if (!isHomeShowcase && n.type === 'RED_HAZARD') {
+          n.rotation = (n.rotation + 95 * dt) % 360;
+
+          const curSpd = Math.hypot(n.vel.x, n.vel.y);
+          if (curSpd < 34) {
+            const fallbackAngle = 0.35 + Math.random() * 0.78 + Math.floor(Math.random() * 4) * (Math.PI * 0.5);
+            const targetSpd = 54 + Math.random() * 18;
+            n.vel.x = Math.cos(fallbackAngle) * targetSpd;
+            n.vel.y = Math.sin(fallbackAngle) * targetSpd;
+          }
+
+          const waveMult = Math.min(1.8, 1.0 + (s.waveNumber - 1) * 0.1);
+
+          const turnRad =
+            s.waveNumber <= 1
+              ? 0
+              : s.waveNumber <= 3
+                ? Math.sin(s.timeSec * 2.0 + n.phase) * 0.75 * dt
+                : (Math.sin(s.timeSec * 2.8 + n.phase) + 0.55 * Math.cos(s.timeSec * 4.6 + n.phase * 1.7)) *
+                  1.05 *
+                  dt;
+          if (turnRad !== 0) {
+            const c = Math.cos(turnRad);
+            const sn = Math.sin(turnRad);
+            const nvx = n.vel.x * c - n.vel.y * sn;
+            const nvy = n.vel.x * sn + n.vel.y * c;
+            n.vel.x = nvx;
+            n.vel.y = nvy;
+          }
+
+          let surgeMult = 1.0;
+          if (s.waveNumber >= 4) {
+            if (n.telegraphTimer > 0) {
+              n.telegraphTimer -= dt;
+              if (n.telegraphTimer <= 0) {
+                n.telegraphTimer = 0;
+                n.pulseActiveTimer = 1.05;
+              }
+            } else if (n.pulseActiveTimer > 0) {
+              n.pulseActiveTimer = Math.max(0, n.pulseActiveTimer - dt);
+            } else {
+              n.pulseCooldown -= dt;
+              if (n.pulseCooldown <= 0) {
+                n.telegraphTimer = 0.85;
+                n.pulseCooldown = 2.8 + Math.random() * 2.0;
+              }
+            }
+
+            if (trailTip && n.spawnGrace <= 0) {
+              const dx = trailTip.x - n.pos.x;
+              const dy = trailTip.y - n.pos.y;
+              const dist = Math.hypot(dx, dy);
+              if (dist >= 28 && dist <= 185) {
+                const pull = 14;
+                n.vel.x += (dx / dist) * pull * dt;
+                n.vel.y += (dy / dist) * pull * dt;
+                const maxBaseSpd = 72;
+                const spdAfterPull = Math.hypot(n.vel.x, n.vel.y);
+                if (spdAfterPull > maxBaseSpd) {
+                  n.vel.x = (n.vel.x / spdAfterPull) * maxBaseSpd;
+                  n.vel.y = (n.vel.y / spdAfterPull) * maxBaseSpd;
+                }
+              }
+            }
+
+            surgeMult = 1 + 0.08 * Math.sin(s.timeSec * 3.6 + n.phase);
+          }
+
+          const moveMult = Math.min(1.8, waveMult * surgeMult);
+          n.pos.x += n.vel.x * dt * moveMult;
+          n.pos.y += n.vel.y * dt * moveMult;
+        } else {
+          n.pos.x += n.vel.x * dt * speedScale;
+          n.pos.y += n.vel.y * dt * speedScale;
+          n.rotation = (n.rotation + 75 * dt) % 360;
+        }
+
         if (n.pos.x < mx + n.radius) {
           n.pos.x = mx + n.radius;
           n.vel.x = Math.abs(n.vel.x);
@@ -746,8 +990,16 @@ export const LoopSmithCanvas: React.FC = () => {
 
       if (!s.shopOpen) {
         if (s.state === 'HOME') {
-          stepNodes(s, dt, 0.65, false);
+          stepNodes(s, dt, 0.65, false, true);
+        } else if (s.state === 'REVIVE_PROMPT') {
+          s.reviveCountdown -= dt;
+          if (s.reviveCountdown <= 0) {
+            finalizeGameOver(s, s.pendingBreachReason);
+          }
         } else if (s.state === 'PLAYING') {
+          if (s.reviveInvuln > 0) {
+            s.reviveInvuln = Math.max(0, s.reviveInvuln - dt);
+          }
           if (s.hitStop > 0) {
             s.hitStop = Math.max(0, s.hitStop - dt);
           } else {
@@ -768,6 +1020,19 @@ export const LoopSmithCanvas: React.FC = () => {
               if (s.cycleElapsed >= 60) {
                 s.cycleElapsed -= 60;
                 s.waveNumber += 1;
+                const coinMult = (1 + s.upgrades.coin_surge * 0.15) * (s.isVip ? 1.25 : 1);
+                const waveCoins = Math.min(5, Math.max(2, Math.ceil(2 * coinMult)));
+                s.runCoins += waveCoins;
+                s.callouts.push({
+                  text: `WAVE CLEAR +${waveCoins} C`,
+                  x: s.width * 0.5,
+                  y: s.height * 0.25,
+                  vy: -30,
+                  color: '#FFB800',
+                  life: 1.25,
+                  maxLife: 1.25,
+                  scale: 1.2,
+                });
               }
               const prevWave = s.waveType;
               if (s.cycleElapsed < 45) {
@@ -787,15 +1052,29 @@ export const LoopSmithCanvas: React.FC = () => {
               s.nodeTimer -= dt;
               if (s.nodeTimer <= 0 && nonHazard < 16) {
                 spawnStandardOrBonus(s);
-                s.nodeTimer = s.waveType === 'GOLD_RUSH' ? 0.34 : Math.max(0.45, 0.95 - s.waveNumber * 0.05);
+                s.nodeTimer = s.waveType === 'GOLD_RUSH' ? 0.3 : Math.max(0.38, 0.84 - s.waveNumber * 0.05);
               }
 
               if (s.waveType === 'ESCALATING_HAZARDS' && s.feverTime <= 0) {
-                const cap = Math.min(9, 2 + s.waveNumber + Math.floor(s.cycleElapsed / 14));
+                const cap =
+                  s.waveNumber <= 1
+                    ? 3
+                    : s.waveNumber === 2
+                      ? 4
+                      : s.waveNumber === 3
+                        ? 6
+                        : s.waveNumber === 4
+                          ? 7
+                          : Math.min(12, 5 + s.waveNumber);
                 s.hazardTimer -= dt;
                 if (s.hazardTimer <= 0 && hazards < cap) {
                   spawnHazard(s);
-                  s.hazardTimer = Math.max(1.1, 3.0 - s.waveNumber * 0.18);
+                  s.hazardTimer =
+                    s.waveNumber <= 1
+                      ? 1.75
+                      : s.waveNumber <= 3
+                        ? 1.35
+                        : Math.max(0.75, 1.85 - s.waveNumber * 0.14);
                 }
               }
 
@@ -811,14 +1090,14 @@ export const LoopSmithCanvas: React.FC = () => {
             }
 
             if (s.overload >= 1) {
-              triggerGameOver(s, 'ARENA OVERLOAD');
+              handleDefeatBreach(s, 'ARENA OVERLOAD', { x: s.width * 0.5, y: s.height * 0.5 });
             } else {
               const speedScale = s.tutorialActive
                 ? 0.35
                 : s.waveType === 'GOLD_RUSH'
-                  ? 1.15
-                  : 1 + (s.waveNumber - 1) * 0.08;
-              stepNodes(s, dt, speedScale, s.tutorialActive);
+                  ? 1.22
+                  : 1 + (s.waveNumber - 1) * 0.12;
+              stepNodes(s, dt, speedScale, s.tutorialActive, false);
 
               if (s.isDrawing && s.lasso.length >= 2) {
                 checkSegment(s, s.lasso[s.lasso.length - 2], s.lasso[s.lasso.length - 1]);
@@ -905,22 +1184,43 @@ export const LoopSmithCanvas: React.FC = () => {
 
       for (const n of s.nodes) {
         const c = nodeColor(n.type);
-        const pulse = 1 + 0.08 * Math.sin(s.timeSec * 5.2 + n.phase);
+        const isTelegraph = n.type === 'RED_HAZARD' && n.telegraphTimer > 0;
+        const isPulseActive = n.type === 'RED_HAZARD' && n.pulseActiveTimer > 0;
+        const pulseScale = isPulseActive ? 1.38 : 1;
+        const pulse = (1 + 0.08 * Math.sin(s.timeSec * 5.2 + n.phase)) * pulseScale;
         const r = n.radius * pulse;
 
         ctx.save();
-        ctx.globalAlpha = n.spawnGrace > 0 ? 0.08 : 0.13;
+        ctx.globalAlpha = isPulseActive ? 0.28 : n.spawnGrace > 0 ? 0.08 : 0.13;
         ctx.fillStyle = c;
         ctx.beginPath();
         ctx.arc(n.pos.x, n.pos.y, r * 1.45, 0, Math.PI * 2);
         ctx.fill();
+
+        if (isTelegraph) {
+          const warnRatio = Math.max(0, Math.min(1, n.telegraphTimer / 0.85));
+          const warnR = n.radius * (1.2 + (1 - warnRatio) * 0.9);
+          ctx.globalAlpha = 0.65 + 0.35 * Math.sin(s.timeSec * 24);
+          ctx.strokeStyle = '#FFB800';
+          ctx.lineWidth = 2;
+          ctx.beginPath();
+          ctx.arc(n.pos.x, n.pos.y, warnR, 0, Math.PI * 2);
+          ctx.stroke();
+        } else if (isPulseActive) {
+          ctx.globalAlpha = 0.8;
+          ctx.strokeStyle = '#FF3B5C';
+          ctx.lineWidth = 2.2;
+          ctx.beginPath();
+          ctx.arc(n.pos.x, n.pos.y, n.radius * 1.55, 0, Math.PI * 2);
+          ctx.stroke();
+        }
 
         if (n.type === 'RED_HAZARD' && s.state === 'PLAYING' && s.lasso.length > 0 && n.spawnGrace <= 0) {
           ctx.setLineDash([5, 5]);
           ctx.strokeStyle = 'rgba(255, 184, 0, 0.34)';
           ctx.lineWidth = 1.1;
           ctx.beginPath();
-          ctx.arc(n.pos.x, n.pos.y, n.radius + 18, 0, Math.PI * 2);
+          ctx.arc(n.pos.x, n.pos.y, n.radius * (isPulseActive ? 1.55 : 1) + 18, 0, Math.PI * 2);
           ctx.stroke();
           ctx.setLineDash([]);
         }
@@ -928,7 +1228,7 @@ export const LoopSmithCanvas: React.FC = () => {
         ctx.translate(n.pos.x, n.pos.y);
         ctx.rotate((n.rotation * Math.PI) / 180);
         ctx.globalAlpha = n.spawnGrace > 0 ? 0.5 : 1;
-        ctx.strokeStyle = c;
+        ctx.strokeStyle = isTelegraph ? '#FFB800' : c;
         ctx.lineWidth = 2;
 
         ctx.beginPath();
@@ -1166,7 +1466,7 @@ export const LoopSmithCanvas: React.FC = () => {
       cancelAnimationFrame(rafId);
       window.removeEventListener('resize', handleResize);
     };
-  }, [syncHud, triggerGameOver]);
+  }, [finalizeGameOver, handleDefeatBreach, syncHud]);
 
   const getPt = (e: React.PointerEvent<HTMLCanvasElement>): Vec2 => {
     const rect = e.currentTarget.getBoundingClientRect();
@@ -1236,22 +1536,24 @@ export const LoopSmithCanvas: React.FC = () => {
     s.comboTimer = 4.0 + s.upgrades.combo_multiplier * 0.5;
     const fMult = s.feverTime > 0 ? 2 : 1;
     let pts = 0;
-    let coins = 0;
+    let goldCount = 0;
     for (const n of popped) {
       pts += n.type === 'GOLD' ? 350 : n.type === 'MAGENTA_PULSE' ? 200 : 100;
-      coins += n.type === 'GOLD' ? 4 : n.type === 'MAGENTA_PULSE' ? 2 : 1;
+      if (n.type === 'GOLD') goldCount += 1;
       spawnBurst(s, n.pos.x, n.pos.y, nodeColor(n.type), 16);
     }
     const comboScoreMult = 1 + s.upgrades.combo_multiplier * 0.1;
     const gain = Math.round(pts * s.combo * fMult * comboScoreMult);
+    const comboCoinBase = s.combo >= 12 ? 3 : s.combo >= 8 ? 2 : s.combo >= 5 ? 1 : 0;
+    const rawCoinDrops = goldCount + comboCoinBase;
     const coinMult = (1 + s.upgrades.coin_surge * 0.15) * (s.isVip ? 1.25 : 1);
-    const coinGain = Math.max(1, Math.round(coins * fMult * coinMult));
+    const coinGain = rawCoinDrops > 0 ? Math.max(1, Math.ceil(rawCoinDrops * coinMult)) : 0;
     s.score += gain;
     s.runCoins += coinGain;
-    s.totalCoins += coinGain;
-    if (s.score > s.highScore) s.highScore = s.score;
-    localStorage.setItem(KEY_HIGH, String(s.highScore));
-    localStorage.setItem(KEY_COINS, String(s.totalCoins));
+    if (s.score > s.highScore) {
+      s.highScore = s.score;
+      localStorage.setItem(KEY_HIGH, String(s.highScore));
+    }
 
     s.overload = Math.max(0, s.overload - (0.14 + popped.length * 0.055));
     if (s.feverTime <= 0) {
@@ -1282,11 +1584,11 @@ export const LoopSmithCanvas: React.FC = () => {
     const cx = polygon.reduce((acc, p) => acc + p.x, 0) / polygon.length;
     const cy = polygon.reduce((acc, p) => acc + p.y, 0) / polygon.length;
     s.callouts.push({
-      text: `+${gain}${s.combo > 1 ? ` x${s.combo}` : ''}${hadChain ? ' ZAP!' : ''}`,
+      text: `+${gain}${s.combo > 1 ? ` x${s.combo}` : ''}${coinGain > 0 ? ` · +${coinGain}C` : ''}${hadChain ? ' ZAP!' : ''}`,
       x: cx,
       y: cy,
       vy: -50,
-      color: popped.length >= 3 ? '#FFB800' : trailC,
+      color: coinGain > 0 || popped.length >= 3 ? '#FFB800' : trailC,
       life: 0.92,
       maxLife: 0.92,
       scale: popped.length >= 3 ? 1.2 : 1,
@@ -1333,12 +1635,23 @@ export const LoopSmithCanvas: React.FC = () => {
     for (const n of s.nodes) {
       if (n.type !== 'RED_HAZARD' || n.spawnGrace > 0) continue;
       const dSq = pointToSegmentDistanceSq(n.pos, last, pt);
-      if (dSq <= (n.radius + 2.5) ** 2) {
+      const pulseMult = n.pulseActiveTimer > 0 ? 1.55 : 1;
+      const lethalRadius = n.radius * pulseMult + 2.5;
+      if (dSq <= lethalRadius * lethalRadius) {
+        if (s.reviveInvuln > 0) {
+          if (!s.grazedIds.has(n.id)) {
+            s.grazedIds.add(n.id);
+            spawnBurst(s, n.pos.x, n.pos.y, '#00F0FF', 10);
+          }
+          continue;
+        }
         if (s.shieldCharges > 0) {
           s.shieldCharges -= 1;
           n.type = 'GOLD';
           n.radius = computeVisualRadius('GOLD', s.width);
           n.hitRadius = computeHitRadius('GOLD', n.radius);
+          n.telegraphTimer = 0;
+          n.pulseActiveTimer = 0;
           s.shockwaves.push({
             x: n.pos.x,
             y: n.pos.y,
@@ -1363,11 +1676,25 @@ export const LoopSmithCanvas: React.FC = () => {
           syncHud();
           return;
         }
+        if (s.runCoins > 0) {
+          const penalty = Math.max(1, Math.ceil(s.runCoins * 0.15));
+          s.runCoins = Math.max(0, s.runCoins - penalty);
+          s.callouts.push({
+            text: `-${penalty} C`,
+            x: n.pos.x,
+            y: n.pos.y - 16,
+            vy: -38,
+            color: '#FF3B5C',
+            life: 1.0,
+            maxLife: 1.0,
+            scale: 1.15,
+          });
+        }
         spawnBurst(s, n.pos.x, n.pos.y, '#FF3B5C', 28);
-        triggerGameOver(s, 'HAZARD COLLISION');
+        handleDefeatBreach(s, 'HAZARD COLLISION', n.pos);
         return;
       }
-      if (dSq <= (n.radius + 18) ** 2 && !s.grazedIds.has(n.id)) {
+      if (dSq <= (n.radius * pulseMult + 18) ** 2 && !s.grazedIds.has(n.id)) {
         s.grazedIds.add(n.id);
         s.score += 75 * s.combo;
         if (s.feverTime <= 0) {
@@ -1508,9 +1835,18 @@ export const LoopSmithCanvas: React.FC = () => {
               <div className="font-mono font-bold text-lg leading-none text-white tabular-nums">
                 {hud.state === 'HOME' ? `BEST ${hud.highScore}` : hud.score}
               </div>
-              <div className="mt-1 font-mono text-[10px] font-semibold text-[#FFB800] tabular-nums">
-                {isVip ? 'VIP · ' : ''}C:{hud.totalCoins} · S:{hud.sparks}
-                {hud.state === 'PLAYING' && hud.shieldCharges > 0 ? ' · SHD' : ''}
+              <div
+                className={`mt-1 font-mono text-[10px] font-semibold tabular-nums ${
+                  hud.reviveInvuln > 0 ? 'text-[#00F0FF]' : 'text-[#FFB800]'
+                }`}
+              >
+                {isVip ? 'VIP · ' : ''}C:{hud.totalCoins}
+                {hud.state === 'PLAYING' && hud.runCoins > 0 ? ` (+${hud.runCoins})` : ''} · S:{hud.sparks}
+                {hud.reviveInvuln > 0
+                  ? ` · INV ${hud.reviveInvuln.toFixed(1)}s`
+                  : hud.state === 'PLAYING' && hud.shieldCharges > 0
+                    ? ' · SHD'
+                    : ''}
               </div>
             </div>
 
@@ -1661,6 +1997,84 @@ export const LoopSmithCanvas: React.FC = () => {
             </div>
           )}
 
+          {/* SYSTEM BREACH REVIVE OVERLAY */}
+          {hud.state === 'REVIVE_PROMPT' && !shopOpen && (
+            <div className="absolute inset-0 z-20 flex flex-col items-center justify-center bg-[#090C14]/88 backdrop-blur-sm p-5 text-center">
+              <div className="w-full max-w-[320px] rounded-2xl border border-rose-500/75 bg-gradient-to-b from-[#0D1322] to-[#141D33] p-5 shadow-[0_0_32px_rgba(255,59,92,0.22),inset_0_1px_0_rgba(255,255,255,0.12)]">
+                <div className="text-2xl font-display font-extrabold tracking-wide text-[#FF3B5C]">
+                  SYSTEM BREACH
+                </div>
+                <div className="mt-1 font-mono text-[10px] tracking-wider text-slate-400">
+                  RECOVER CONNECTION BEFORE DATA WIPE
+                </div>
+
+                <div className="mt-4 rounded-xl border border-[#FFB800]/30 bg-[#090C14]/90 p-3">
+                  <div className="grid grid-cols-2 gap-2">
+                    <div>
+                      <div className="font-mono text-[9.5px] text-slate-400">WAVE</div>
+                      <div className="font-mono text-lg font-bold text-[#00F0FF] tabular-nums">
+                        {hud.waveNumber}
+                      </div>
+                    </div>
+                    <div>
+                      <div className="font-mono text-[9.5px] text-slate-400">RUN SCORE</div>
+                      <div className="font-mono text-lg font-bold text-white tabular-nums">
+                        {hud.score}
+                      </div>
+                    </div>
+                  </div>
+                  <div className="mt-2 pt-2 border-t border-white/10 font-mono text-xs font-bold text-[#FFB800] tabular-nums">
+                    UNBANKED COINS AT RISK: {hud.runCoins} C
+                  </div>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={handleAcceptRevive}
+                  className="mt-5 w-full h-13 rounded-xl bg-gradient-to-b from-[#66F6FF] to-[#00F0FF] border-b-[3px] border-[#008C96] text-[#090C14] font-display font-extrabold text-xs tracking-wide px-3 flex items-center justify-center gap-3 shadow-[0_0_24px_rgba(0,240,255,0.48)] animate-pulse active:translate-y-0.5"
+                >
+                  <span className="relative w-8 h-8 flex items-center justify-center shrink-0">
+                    <svg className="w-8 h-8 -rotate-90" viewBox="0 0 32 32">
+                      <circle
+                        cx="16"
+                        cy="16"
+                        r="13"
+                        fill="none"
+                        stroke="rgba(9,12,20,0.22)"
+                        strokeWidth="3"
+                      />
+                      <circle
+                        cx="16"
+                        cy="16"
+                        r="13"
+                        fill="none"
+                        stroke="#090C14"
+                        strokeWidth="3"
+                        strokeLinecap="round"
+                        strokeDasharray={2 * Math.PI * 13}
+                        strokeDashoffset={
+                          2 * Math.PI * 13 * (1 - Math.max(0, Math.min(1, hud.reviveCountdown / 5)))
+                        }
+                      />
+                    </svg>
+                    <span className="absolute font-mono text-[10.5px] font-extrabold text-[#090C14] tabular-nums">
+                      {Math.max(0, Math.ceil(hud.reviveCountdown))}s
+                    </span>
+                  </span>
+                  <span>{isVip ? '▶ VIP REVIVE (0s)' : '▶ WATCH AD TO REVIVE'}</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={handleDeclineRevive}
+                  className="mt-3 px-6 py-2 rounded-lg border border-slate-500/45 bg-[#1C2538]/80 hover:bg-[#1C2538] font-mono text-[10.5px] font-bold text-slate-300 transition-colors"
+                >
+                  END RUN
+                </button>
+              </div>
+            </div>
+          )}
+
           {/* GAME OVER OVERLAY */}
           {hud.state === 'GAME_OVER' && !shopOpen && (
             <div className="absolute inset-0 flex flex-col items-center justify-center bg-[#090C14]/88 backdrop-blur-sm p-6 text-center">
@@ -1725,9 +2139,9 @@ export const LoopSmithCanvas: React.FC = () => {
             <div className="flex items-start justify-between gap-3 pb-2.5 border-b border-white/5">
               <div>
                 <div className="font-medium text-[#00F0FF]">Cyan · Gold Nodes</div>
-                <div className="text-slate-400 mt-0.5">Standard 100 pts and High Value 350 pts</div>
+                <div className="text-slate-400 mt-0.5">Gold stars, 5x+ chains & wave clears drop coins</div>
               </div>
-              <span className="font-mono text-slate-300 shrink-0">+1..4 Coins</span>
+              <span className="font-mono text-slate-300 shrink-0">+1..3 Coins</span>
             </div>
             <div className="flex items-start justify-between gap-3 pb-2.5 border-b border-white/5">
               <div>
@@ -1739,9 +2153,9 @@ export const LoopSmithCanvas: React.FC = () => {
             <div className="flex items-start justify-between gap-3 pb-2.5 border-b border-white/5">
               <div>
                 <div className="font-medium text-rose-400">Red Spiked Hazard</div>
-                <div className="text-slate-400 mt-0.5">Pass within 18dp without touching for +2x GRAZE</div>
+                <div className="text-slate-400 mt-0.5">Escalates per wave; hits drain 15% unbanked coins</div>
               </div>
-              <span className="font-mono text-[#FFB800] shrink-0">Graze</span>
+              <span className="font-mono text-[#FFB800] shrink-0">Graze +2x</span>
             </div>
             <div className="flex items-start justify-between gap-3">
               <div>

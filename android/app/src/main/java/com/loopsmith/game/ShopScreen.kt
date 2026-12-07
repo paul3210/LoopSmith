@@ -5,6 +5,7 @@ import android.graphics.Color
 import android.graphics.LinearGradient
 import android.graphics.Paint
 import android.graphics.Path
+import android.graphics.RadialGradient
 import android.graphics.RectF
 import android.graphics.Shader
 import android.graphics.Typeface
@@ -26,46 +27,60 @@ enum class ShopTab(val title: String) {
 enum class ArmoryUpgrade(
     val id: String,
     val title: String,
-    val statPreview: String,
-    val baseCost: Int,
-    val costStep: Int,
+    val levelCosts: IntArray,
     val accentColor: Int
 ) {
     FEVER_MAGNET(
         id = "fever_magnet",
         title = "Fever Magnet",
-        statPreview = "+12% Fever Charge",
-        baseCost = 150,
-        costStep = 220,
+        levelCosts = intArrayOf(300, 750, 1850, 4200, 9500),
         accentColor = Color.rgb(232, 121, 249)
     ),
     SHIELD_MATRIX(
         id = "shield_matrix",
         title = "Shield Matrix",
-        statPreview = "1 Hit Shield · -8% Load",
-        baseCost = 220,
-        costStep = 280,
+        levelCosts = intArrayOf(500, 1200, 2800, 6200, 13500),
         accentColor = Color.rgb(0, 240, 255)
     ),
     COMBO_MULTIPLIER(
         id = "combo_multiplier",
         title = "Combo Multiplier",
-        statPreview = "+0.5s Window · +10% Pts",
-        baseCost = 200,
-        costStep = 260,
+        levelCosts = intArrayOf(250, 650, 1600, 3800, 8500),
         accentColor = Color.rgb(255, 184, 0)
     ),
     COIN_SURGE(
         id = "coin_surge",
         title = "Coin Surge",
-        statPreview = "+15% Arena Coins",
-        baseCost = 180,
-        costStep = 240,
+        levelCosts = intArrayOf(400, 950, 2200, 5000, 11000),
         accentColor = Color.rgb(52, 211, 153)
     );
 
     fun nextLevelCost(currentLevel: Int): Int {
-        return baseCost + currentLevel * costStep
+        val idx = currentLevel.coerceIn(0, levelCosts.lastIndex)
+        return levelCosts[idx]
+    }
+
+    fun progressionLabel(currentLevel: Int): String {
+        val lvl = currentLevel.coerceIn(0, MAX_LEVEL)
+        val next = min(MAX_LEVEL, lvl + 1)
+        return when (this) {
+            FEVER_MAGNET -> {
+                if (lvl >= MAX_LEVEL) "+${lvl * 12}% Fever Charge"
+                else "${lvl * 12}% → ${next * 12}% Fever"
+            }
+            SHIELD_MATRIX -> {
+                if (lvl >= MAX_LEVEL) "Shield · -${lvl * 8}% Load"
+                else "${lvl * 8}% → ${next * 8}% Load Resist"
+            }
+            COMBO_MULTIPLIER -> {
+                if (lvl >= MAX_LEVEL) "+${lvl * 10}% Pts · +${lvl * 0.5f}s"
+                else "+${lvl * 10}% → +${next * 10}% Pts"
+            }
+            COIN_SURGE -> {
+                if (lvl >= MAX_LEVEL) "+${lvl * 15}% Arena Coins"
+                else "+${lvl * 15}% → +${next * 15}% Coins"
+            }
+        }
     }
 
     companion object {
@@ -108,12 +123,18 @@ class ShopScreen(
     private val soundManager: SoundManager,
     private val hapticManager: HapticManager
 ) {
-    private val bgColor = Color.rgb(9, 12, 20)
-    private val cardColor = Color.rgb(17, 22, 37)
-    private val cyanColor = Color.rgb(0, 240, 255)
-    private val goldColor = Color.rgb(255, 184, 0)
-    private val magentaColor = Color.rgb(232, 121, 249)
-    private val emeraldColor = Color.rgb(52, 211, 153)
+    private val bgColor = Color.rgb(9, 12, 20)           // #090C14
+    private val panelTopColor = Color.rgb(13, 19, 34)   // #0D1322
+    private val panelBotColor = Color.rgb(20, 29, 51)   // #141D33
+    private val vipTopColor = Color.rgb(30, 23, 10)     // #1E170A
+    private val vipBotColor = Color.rgb(43, 31, 10)     // #2B1F0A
+    private val cyanColor = Color.rgb(0, 240, 255)      // #00F0FF
+    private val goldColor = Color.rgb(255, 184, 0)      // #FFB800
+    private val magentaColor = Color.rgb(232, 121, 249) // #E879F9
+    private val emeraldColor = Color.rgb(52, 211, 153)  // #34D399
+    private val slateFill = Color.rgb(28, 37, 56)
+    private val slateBevel = Color.rgb(14, 19, 32)
+    private val slateText = Color.rgb(148, 163, 184)
 
     private val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
     private val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -225,7 +246,6 @@ class ShopScreen(
     fun update(dt: Float, actualCoins: Int) {
         timeSec += dt
 
-        // Smooth roll-up coin counter + sparkle pop when balance changes
         if (lastSyncedCoins < 0) {
             lastSyncedCoins = actualCoins
             displayedCoins = actualCoins.toFloat()
@@ -243,11 +263,9 @@ class ShopScreen(
         if (coinSparkleTimer > 0f) coinSparkleTimer = max(0f, coinSparkleTimer - dt)
         if (supplyDropBounceTimer > 0f) supplyDropBounceTimer = max(0f, supplyDropBounceTimer - dt)
 
-        // Smooth sliding neon tab bar
         val targetTab = activeTab.ordinal.toFloat()
         tabIndicatorPos += (targetTab - tabIndicatorPos) * min(1f, dt * 16f)
 
-        // Back button spring settle
         val targetBackScale = if (backPressed) 0.91f else 1f
         backScale += (targetBackScale - backScale) * min(1f, dt * 22f)
 
@@ -328,7 +346,7 @@ class ShopScreen(
                         if (engine.purchaseArmoryUpgrade(upgrade)) {
                             upgradeBounceTimer[idx] = 0.36f
                             coinSparkleTimer = 0.65f
-                            spawnBurst(btn.centerX(), btn.centerY(), cyanColor, goldColor, 20)
+                            spawnBurst(btn.centerX(), btn.centerY(), upgrade.accentColor, goldColor, 22)
                             popups.add(
                                 ShopPopupText(
                                     text = "+1 LVL",
@@ -354,7 +372,7 @@ class ShopScreen(
                             skinFlashTimer[idx] = 0.48f
                             coinSparkleTimer = 0.65f
                             val card = skinCardRects[idx]
-                            spawnBurst(card.centerX(), card.centerY(), skin.previewColor, cyanColor, 18)
+                            spawnBurst(card.centerX(), card.centerY(), skin.previewColor, cyanColor, 20)
                         }
                         return
                     }
@@ -382,18 +400,18 @@ class ShopScreen(
         canvas.drawColor(bgColor)
         drawAmbientBackground(canvas, w, h)
 
-        val sidePad = 14f * density
-        val topBarTop = 14f * density
-        val topBarH = 38f * density
+        val sidePad = 12f * density
+        val topBarTop = 12f * density
+        val topBarH = 36f * density
 
         drawTopBar(canvas, w, sidePad, topBarTop, topBarH)
 
-        val tabsTop = topBarTop + topBarH + 12f * density
-        val tabsH = 38f * density
+        val tabsTop = topBarTop + topBarH + 10f * density
+        val tabsH = 36f * density
         drawSegmentedTabs(canvas, sidePad, tabsTop, w - sidePad, tabsH)
 
-        val contentTop = tabsTop + tabsH + 14f * density
-        val contentBottom = h - 14f * density
+        val contentTop = tabsTop + tabsH + 10f * density
+        val contentBottom = h - 12f * density
         val contentLeft = sidePad
         val contentRight = w - sidePad
 
@@ -444,12 +462,10 @@ class ShopScreen(
             y += rowStep
         }
 
-        // Faint ambient neon radial pulse
         val pulseAlpha = (16 + 10 * sin(timeSec * 1.4f)).toInt().coerceIn(8, 30)
         fillPaint.color = withAlpha(cyanColor, pulseAlpha)
         canvas.drawCircle(w * 0.5f, h * 0.32f, min(w, h) * 0.45f, fillPaint)
 
-        // Slow-drifting micro-sparks
         for (spark in ambientSparks) {
             val sx = spark.xRatio * w + sin(timeSec * 1.2f + spark.driftPhase) * 8f * density
             val sy = spark.yRatio * h
@@ -461,6 +477,167 @@ class ShopScreen(
         canvas.drawRect(0.5f, 0.5f, w - 0.5f, h - 0.5f, outerFramePaint)
     }
 
+    private fun drawObsidianCardShell(
+        canvas: Canvas,
+        bounds: RectF,
+        radius: Float,
+        borderColor: Int,
+        borderAlpha: Int,
+        strokeWidthDp: Float,
+        topColor: Int = panelTopColor,
+        botColor: Int = panelBotColor,
+        auraColor: Int = Color.TRANSPARENT
+    ) {
+        if (auraColor != Color.TRANSPARENT) {
+            auxRect.set(bounds.left - 2f * density, bounds.top - 2f * density, bounds.right + 2f * density, bounds.bottom + 2f * density)
+            strokePaint.color = withAlpha(auraColor, 58)
+            strokePaint.strokeWidth = 4f * density
+            canvas.drawRoundRect(auxRect, radius + 2f * density, radius + 2f * density, strokePaint)
+        }
+
+        fillPaint.shader = LinearGradient(
+            bounds.left,
+            bounds.top,
+            bounds.left,
+            bounds.bottom,
+            topColor,
+            botColor,
+            Shader.TileMode.CLAMP
+        )
+        canvas.drawRoundRect(bounds, radius, radius, fillPaint)
+        fillPaint.shader = null
+
+        // Subtle inner top-edge highlight
+        strokePaint.color = Color.argb(48, 255, 255, 255)
+        strokePaint.strokeWidth = 1f * density
+        canvas.drawLine(
+            bounds.left + radius * 0.65f,
+            bounds.top + 1.2f * density,
+            bounds.right - radius * 0.65f,
+            bounds.top + 1.2f * density,
+            strokePaint
+        )
+
+        strokePaint.color = withAlpha(borderColor, borderAlpha)
+        strokePaint.strokeWidth = strokeWidthDp * density
+        canvas.drawRoundRect(bounds, radius, radius, strokePaint)
+    }
+
+    private fun drawTactileBevelButton(
+        canvas: Canvas,
+        bounds: RectF,
+        label: String,
+        isAffordable: Boolean,
+        isActiveBadge: Boolean,
+        isMaxed: Boolean,
+        accentColor: Int,
+        showLockWhenUnaffordable: Boolean,
+        pulsePhase: Float = 0f
+    ) {
+        val radius = 9.5f * density
+        val bevelDepth = 3f * density
+
+        if (isActiveBadge || isMaxed) {
+            val badgeAccent = if (isMaxed) emeraldColor else cyanColor
+            fillPaint.color = withAlpha(badgeAccent, 46)
+            canvas.drawRoundRect(bounds, radius, radius, fillPaint)
+            strokePaint.color = withAlpha(badgeAccent, 235)
+            strokePaint.strokeWidth = 1.4f * density
+            canvas.drawRoundRect(bounds, radius, radius, strokePaint)
+
+            monoPaint.textAlign = Paint.Align.CENTER
+            monoPaint.textSize = 10f * density
+            monoPaint.color = badgeAccent
+            canvas.drawText(label, bounds.centerX(), bounds.centerY() + 3.6f * density, monoPaint)
+            return
+        }
+
+        if (isAffordable) {
+            // Subtle outer pulse glow
+            val pulseAlpha = (42 + 32 * sin(timeSec * 4.5f + pulsePhase)).toInt().coerceIn(20, 88)
+            auxRect.set(bounds.left - 1.8f * density, bounds.top - 1.8f * density, bounds.right + 1.8f * density, bounds.bottom + 2.2f * density)
+            fillPaint.color = withAlpha(accentColor, pulseAlpha)
+            canvas.drawRoundRect(auxRect, radius + 1.8f * density, radius + 1.8f * density, fillPaint)
+
+            // 3D darkened bottom bevel
+            val bevelDark = Color.rgb(
+                (Color.red(accentColor) * 0.45f).toInt(),
+                (Color.green(accentColor) * 0.45f).toInt(),
+                (Color.blue(accentColor) * 0.45f).toInt()
+            )
+            fillPaint.color = bevelDark
+            canvas.drawRoundRect(bounds, radius, radius, fillPaint)
+
+            // Raised glowing face
+            auxRect.set(bounds.left, bounds.top, bounds.right, bounds.bottom - bevelDepth)
+            val topTint = blendColor(accentColor, Color.WHITE, 0.22f)
+            fillPaint.shader = LinearGradient(
+                auxRect.left,
+                auxRect.top,
+                auxRect.left,
+                auxRect.bottom,
+                topTint,
+                accentColor,
+                Shader.TileMode.CLAMP
+            )
+            canvas.drawRoundRect(auxRect, radius, radius, fillPaint)
+            fillPaint.shader = null
+
+            // Top crisp specular rim
+            strokePaint.color = Color.argb(115, 255, 255, 255)
+            strokePaint.strokeWidth = 1f * density
+            canvas.drawLine(
+                auxRect.left + radius * 0.5f,
+                auxRect.top + 1f * density,
+                auxRect.right - radius * 0.5f,
+                auxRect.top + 1f * density,
+                strokePaint
+            )
+
+            monoPaint.textAlign = Paint.Align.CENTER
+            monoPaint.textSize = 10.2f * density
+            monoPaint.color = bgColor
+            canvas.drawText(label, auxRect.centerX(), auxRect.centerY() + 3.6f * density, monoPaint)
+        } else {
+            // Unaffordable: crisp dark slate bevel + padlock vector icon + price
+            fillPaint.color = slateBevel
+            canvas.drawRoundRect(bounds, radius, radius, fillPaint)
+
+            auxRect.set(bounds.left, bounds.top, bounds.right, bounds.bottom - bevelDepth * 0.7f)
+            fillPaint.color = slateFill
+            canvas.drawRoundRect(auxRect, radius, radius, fillPaint)
+            strokePaint.color = Color.argb(85, 148, 163, 184)
+            strokePaint.strokeWidth = 1f * density
+            canvas.drawRoundRect(auxRect, radius, radius, strokePaint)
+
+            monoPaint.textSize = 10f * density
+            val textW = monoPaint.measureText(label)
+            val lockSize = if (showLockWhenUnaffordable) 8.5f * density else 0f
+            val gap = if (showLockWhenUnaffordable) 5f * density else 0f
+            val totalW = lockSize + gap + textW
+            val startX = auxRect.centerX() - totalW * 0.5f
+
+            if (showLockWhenUnaffordable) {
+                drawLockVectorIcon(
+                    canvas,
+                    startX + lockSize * 0.5f,
+                    auxRect.centerY(),
+                    lockSize * 0.52f,
+                    slateText
+                )
+            }
+
+            monoPaint.textAlign = Paint.Align.LEFT
+            monoPaint.color = slateText
+            canvas.drawText(
+                label,
+                startX + lockSize + gap,
+                auxRect.centerY() + 3.5f * density,
+                monoPaint
+            )
+        }
+    }
+
     private fun drawTopBar(
         canvas: Canvas,
         w: Float,
@@ -468,43 +645,40 @@ class ShopScreen(
         top: Float,
         height: Float
     ) {
-        // Left: Tactile ← BACK pill button with spring-press scale
-        val backW = 80f * density
-        val backH = 32f * density
+        val backW = 78f * density
+        val backH = 31f * density
         val backTop = top + (height - backH) * 0.5f
         backRect.set(sidePad, backTop, sidePad + backW, backTop + backH)
 
         canvas.save()
         canvas.scale(backScale, backScale, backRect.centerX(), backRect.centerY())
         val backRadius = backH * 0.5f
-        fillPaint.color = Color.argb(220, 17, 22, 37)
+        fillPaint.color = panelTopColor
         canvas.drawRoundRect(backRect, backRadius, backRadius, fillPaint)
-        strokePaint.color = withAlpha(cyanColor, 175)
+        strokePaint.color = withAlpha(cyanColor, 185)
         strokePaint.strokeWidth = 1.2f * density
         canvas.drawRoundRect(backRect, backRadius, backRadius, strokePaint)
 
         monoPaint.textAlign = Paint.Align.CENTER
-        monoPaint.textSize = 10.5f * density
+        monoPaint.textSize = 10.2f * density
         monoPaint.color = cyanColor
-        canvas.drawText("← BACK", backRect.centerX(), backRect.centerY() + 3.8f * density, monoPaint)
+        canvas.drawText("← BACK", backRect.centerX(), backRect.centerY() + 3.6f * density, monoPaint)
         canvas.restore()
 
-        // Center: Bold ARMORY title with subtle cyan glow
         val cx = w * 0.5f
         val titleY = top + height * 0.5f + 7f * density
         titlePaint.textAlign = Paint.Align.CENTER
-        titlePaint.textSize = 20f * density
-        titlePaint.color = withAlpha(cyanColor, 90)
-        canvas.drawText("ARMORY", cx, titleY + 1.5f * density, titlePaint)
+        titlePaint.textSize = 19.5f * density
+        titlePaint.color = withAlpha(cyanColor, 95)
+        canvas.drawText("ARMORY", cx, titleY + 1.4f * density, titlePaint)
         titlePaint.color = Color.WHITE
         canvas.drawText("ARMORY", cx, titleY, titlePaint)
 
-        // Right: Gold coin badge with animated roll-up counter & sparkle pop
         val coinValue = displayedCoins.roundToInt()
-        val coinText = "$coinValue C"
-        monoPaint.textSize = 11f * density
+        val coinText = formatNumber(coinValue) + " C"
+        monoPaint.textSize = 10.8f * density
         val badgeW = max(78f * density, monoPaint.measureText(coinText) + 28f * density)
-        val badgeH = 32f * density
+        val badgeH = 31f * density
         val badgeTop = top + (height - badgeH) * 0.5f
         coinBadgeRect.set(w - sidePad - badgeW, badgeTop, w - sidePad, badgeTop + badgeH)
 
@@ -513,31 +687,29 @@ class ShopScreen(
         canvas.save()
         canvas.scale(badgeScale, badgeScale, coinBadgeRect.centerX(), coinBadgeRect.centerY())
         val coinRad = badgeH * 0.5f
-        fillPaint.color = withAlpha(goldColor, if (sparkleProgress > 0f) 46 else 26)
+        fillPaint.color = withAlpha(goldColor, if (sparkleProgress > 0f) 48 else 28)
         canvas.drawRoundRect(coinBadgeRect, coinRad, coinRad, fillPaint)
-        strokePaint.color = withAlpha(goldColor, if (sparkleProgress > 0f) 255 else 185)
+        strokePaint.color = withAlpha(goldColor, if (sparkleProgress > 0f) 255 else 195)
         strokePaint.strokeWidth = 1.2f * density
         canvas.drawRoundRect(coinBadgeRect, coinRad, coinRad, strokePaint)
 
-        // Mini gold coin dot + text
         val dotX = coinBadgeRect.left + 13f * density
         val dotY = coinBadgeRect.centerY()
         fillPaint.color = goldColor
         canvas.drawCircle(dotX, dotY, 4.2f * density, fillPaint)
         fillPaint.color = bgColor
-        canvas.drawCircle(dotX, dotY, 1.6f * density, fillPaint)
+        canvas.drawCircle(dotX, dotY, 1.5f * density, fillPaint)
 
         monoPaint.textAlign = Paint.Align.RIGHT
         monoPaint.color = goldColor
         canvas.drawText(
             coinText,
-            coinBadgeRect.right - 11f * density,
-            coinBadgeRect.centerY() + 3.8f * density,
+            coinBadgeRect.right - 10f * density,
+            coinBadgeRect.centerY() + 3.7f * density,
             monoPaint
         )
         canvas.restore()
 
-        // Brief sparkle pop around coin badge when coins are spent or earned
         if (sparkleProgress > 0.02f) {
             val starAlpha = (255 * sparkleProgress).toInt().coerceIn(0, 255)
             for (i in 0 until 4) {
@@ -560,9 +732,9 @@ class ShopScreen(
     ) {
         rect.set(left, top, right, top + height)
         val radius = 12f * density
-        fillPaint.color = Color.argb(215, 17, 22, 37)
+        fillPaint.color = panelTopColor
         canvas.drawRoundRect(rect, radius, radius, fillPaint)
-        strokePaint.color = Color.argb(46, 0, 240, 255)
+        strokePaint.color = Color.argb(60, 0, 240, 255)
         strokePaint.strokeWidth = 1f * density
         canvas.drawRoundRect(rect, radius, radius, strokePaint)
 
@@ -570,26 +742,25 @@ class ShopScreen(
         val tabW = (rect.width() - pad * 2f) / ShopTab.entries.size
         val tabH = height - pad * 2f
 
-        // Sliding neon indicator pill
         val indLeft = left + pad + tabIndicatorPos * tabW
         auxRect.set(indLeft, top + pad, indLeft + tabW, top + pad + tabH)
-        fillPaint.color = withAlpha(cyanColor, 38)
+        fillPaint.color = withAlpha(cyanColor, 42)
         canvas.drawRoundRect(auxRect, 9f * density, 9f * density, fillPaint)
-        strokePaint.color = withAlpha(cyanColor, 200)
+        strokePaint.color = withAlpha(cyanColor, 215)
         strokePaint.strokeWidth = 1.2f * density
         canvas.drawRoundRect(auxRect, 9f * density, 9f * density, strokePaint)
 
         monoPaint.textAlign = Paint.Align.CENTER
-        monoPaint.textSize = 10f * density
+        monoPaint.textSize = 9.8f * density
         for ((idx, tab) in ShopTab.entries.withIndex()) {
             val tLeft = left + pad + idx * tabW
             tabRects[idx].set(tLeft, top + pad, tLeft + tabW, top + pad + tabH)
             val isSelected = activeTab == tab
-            monoPaint.color = if (isSelected) cyanColor else Color.rgb(148, 163, 184)
+            monoPaint.color = if (isSelected) cyanColor else slateText
             canvas.drawText(
                 tab.title,
                 tabRects[idx].centerX(),
-                tabRects[idx].centerY() + 3.6f * density,
+                tabRects[idx].centerY() + 3.5f * density,
                 monoPaint
             )
         }
@@ -603,7 +774,7 @@ class ShopScreen(
         bottom: Float,
         engine: LoopEngine
     ) {
-        val gap = 10f * density
+        val gap = 9f * density
         val cardW = (right - left - gap) * 0.5f
         val cardH = (bottom - top - gap) * 0.5f
 
@@ -620,95 +791,137 @@ class ShopScreen(
             val cost = upgrade.nextLevelCost(level)
             val canAfford = !isMax && engine.totalCoins >= cost
 
-            // Spring card bounce on purchase
             val bounceP = (upgradeBounceTimer[idx] / 0.36f).coerceIn(0f, 1f)
             val cardScale = if (bounceP > 0f) 1f + 0.055f * sin(bounceP * PI.toFloat() * 1.5f) * bounceP else 1f
 
             canvas.save()
             canvas.scale(cardScale, cardScale, cardRect.centerX(), cardRect.centerY())
 
-            val cardRad = 15f * density
-            fillPaint.color = Color.argb(230, 17, 22, 37)
-            canvas.drawRoundRect(cardRect, cardRad, cardRad, fillPaint)
-            strokePaint.color = withAlpha(
-                upgrade.accentColor,
-                if (bounceP > 0f) 245 else if (canAfford || isMax) 130 else 65
+            val cardRad = 14f * density
+            drawObsidianCardShell(
+                canvas = canvas,
+                bounds = cardRect,
+                radius = cardRad,
+                borderColor = upgrade.accentColor,
+                borderAlpha = if (bounceP > 0f) 245 else if (canAfford || isMax) 165 else 85,
+                strokeWidthDp = if (bounceP > 0f || canAfford) 1.5f else 1.15f,
+                auraColor = if (canAfford) upgrade.accentColor else Color.TRANSPARENT
             )
-            strokePaint.strokeWidth = if (bounceP > 0f) 1.8f * density else 1.2f * density
-            canvas.drawRoundRect(cardRect, cardRad, cardRad, strokePaint)
 
-            // Gently floating / pulsing vector icon at top
-            val iconFloatY = sin(timeSec * 3.0f + idx * 1.3f) * 3f * density
-            val iconCx = cardRect.centerX()
-            val iconCy = cardRect.top + min(cardH * 0.22f, 40f * density) + iconFloatY
-            val iconR = min(cardH * 0.11f, 20f * density)
+            // Top row inside card: glowing radial icon badge + LVL x/5 pill
+            val pad = 11f * density
+            val iconFloatY = sin(timeSec * 3.0f + idx * 1.3f) * 2.2f * density
+            val iconSize = min(cardH * 0.23f, 38f * density)
+            val iconCx = cardRect.left + pad + iconSize * 0.5f
+            val iconCy = cardRect.top + pad + iconSize * 0.5f + iconFloatY
+            val iconR = iconSize * 0.44f
 
-            fillPaint.color = withAlpha(upgrade.accentColor, 26)
-            canvas.drawCircle(iconCx, iconCy, iconR * 1.45f, fillPaint)
+            // Vibrant radial glow behind the upgrade icon
+            fillPaint.shader = RadialGradient(
+                iconCx,
+                iconCy,
+                iconSize * 0.92f,
+                withAlpha(upgrade.accentColor, 110),
+                withAlpha(upgrade.accentColor, 0),
+                Shader.TileMode.CLAMP
+            )
+            canvas.drawCircle(iconCx, iconCy, iconSize * 0.92f, fillPaint)
+            fillPaint.shader = null
+
+            auxRect.set(
+                iconCx - iconSize * 0.5f,
+                iconCy - iconSize * 0.5f,
+                iconCx + iconSize * 0.5f,
+                iconCy + iconSize * 0.5f
+            )
+            fillPaint.color = withAlpha(upgrade.accentColor, 34)
+            canvas.drawRoundRect(auxRect, 10f * density, 10f * density, fillPaint)
+            strokePaint.color = withAlpha(upgrade.accentColor, 155)
+            strokePaint.strokeWidth = 1.1f * density
+            canvas.drawRoundRect(auxRect, 10f * density, 10f * density, strokePaint)
             drawUpgradeVectorIcon(canvas, upgrade, iconCx, iconCy, iconR)
 
-            // Title & Level tag
-            titlePaint.textAlign = Paint.Align.CENTER
-            titlePaint.textSize = 13f * density
-            titlePaint.color = Color.WHITE
-            canvas.drawText(upgrade.title, cardRect.centerX(), cardRect.top + cardH * 0.44f, titlePaint)
-
+            // LVL x/5 badge at top-right
+            monoPaint.textSize = 9.2f * density
+            val lvlText = "LVL $level/${ArmoryUpgrade.MAX_LEVEL}"
+            val badgeW = monoPaint.measureText(lvlText) + 14f * density
+            val badgeH = 20f * density
+            auxRect.set(
+                cardRect.right - pad - badgeW,
+                cardRect.top + pad,
+                cardRect.right - pad,
+                cardRect.top + pad + badgeH
+            )
+            fillPaint.color = withAlpha(upgrade.accentColor, 32)
+            canvas.drawRoundRect(auxRect, badgeH * 0.5f, badgeH * 0.5f, fillPaint)
+            strokePaint.color = withAlpha(upgrade.accentColor, 130)
+            strokePaint.strokeWidth = 1f
+            canvas.drawRoundRect(auxRect, badgeH * 0.5f, badgeH * 0.5f, strokePaint)
             monoPaint.textAlign = Paint.Align.CENTER
+            monoPaint.color = upgrade.accentColor
+            canvas.drawText(lvlText, auxRect.centerX(), auxRect.centerY() + 3.2f * density, monoPaint)
+
+            // Title & exact stat progression (zero dead space)
+            val textTop = cardRect.top + pad + iconSize + 15f * density
+            titlePaint.textAlign = Paint.Align.LEFT
+            titlePaint.textSize = 13.5f * density
+            titlePaint.color = Color.WHITE
+            canvas.drawText(upgrade.title, cardRect.left + pad, textTop, titlePaint)
+
+            monoPaint.textAlign = Paint.Align.LEFT
             monoPaint.textSize = 10f * density
             monoPaint.color = upgrade.accentColor
-            canvas.drawText(upgrade.statPreview, cardRect.centerX(), cardRect.top + cardH * 0.54f, monoPaint)
+            canvas.drawText(upgrade.progressionLabel(level), cardRect.left + pad, textTop + 15f * density, monoPaint)
 
-            // Glowing level pips (0..5) + numeric badge (e.g. 2/5)
-            val pipW = (cardW - 36f * density - 4f * 4f * density) / ArmoryUpgrade.MAX_LEVEL
+            // Bottom CTA + segmented energy pips anchored cleanly
+            val btnH = min(34f * density, cardH * 0.21f)
+            val btnRect = upgradeBtnRects[idx]
+            btnRect.set(
+                cardRect.left + pad,
+                cardRect.bottom - pad - btnH,
+                cardRect.right - pad,
+                cardRect.bottom - pad
+            )
+
+            // Segmented glowing energy pips directly above the CTA button
+            val pipY = btnRect.top - 12f * density
             val pipH = 5.5f * density
-            val pipY = cardRect.top + cardH * 0.61f
-            val pipStartX = cardRect.left + 18f * density
+            val pipGap = 4f * density
+            val pipW = (cardRect.width() - pad * 2f - pipGap * (ArmoryUpgrade.MAX_LEVEL - 1)) / ArmoryUpgrade.MAX_LEVEL
             for (p in 0 until ArmoryUpgrade.MAX_LEVEL) {
-                val px = pipStartX + p * (pipW + 4f * density)
+                val px = cardRect.left + pad + p * (pipW + pipGap)
                 auxRect.set(px, pipY, px + pipW, pipY + pipH)
                 val lit = p < level
-                fillPaint.color = if (lit) upgrade.accentColor else Color.argb(65, 148, 163, 184)
+                if (lit) {
+                    fillPaint.color = withAlpha(upgrade.accentColor, 80)
+                    canvas.drawRoundRect(
+                        px - 1f * density,
+                        pipY - 1f * density,
+                        px + pipW + 1f * density,
+                        pipY + pipH + 1f * density,
+                        3.5f * density,
+                        3.5f * density,
+                        fillPaint
+                    )
+                    fillPaint.color = upgrade.accentColor
+                } else {
+                    fillPaint.color = Color.argb(65, 148, 163, 184)
+                }
                 canvas.drawRoundRect(auxRect, 3f * density, 3f * density, fillPaint)
             }
 
-            monoPaint.textAlign = Paint.Align.CENTER
-            monoPaint.textSize = 9.5f * density
-            monoPaint.color = Color.rgb(148, 163, 184)
-            canvas.drawText("LVL $level/${ArmoryUpgrade.MAX_LEVEL}", cardRect.centerX(), pipY + 18f * density, monoPaint)
-
-            // High-contrast upgrade CTA button
-            val btnH = min(34f * density, cardH * 0.19f)
-            val btnRect = upgradeBtnRects[idx]
-            btnRect.set(
-                cardRect.left + 12f * density,
-                cardRect.bottom - 12f * density - btnH,
-                cardRect.right - 12f * density,
-                cardRect.bottom - 12f * density
+            val btnLabel = if (isMax) "✓ MAXED" else "${formatNumber(cost)} C"
+            drawTactileBevelButton(
+                canvas = canvas,
+                bounds = btnRect,
+                label = btnLabel,
+                isAffordable = canAfford,
+                isActiveBadge = false,
+                isMaxed = isMax,
+                accentColor = upgrade.accentColor,
+                showLockWhenUnaffordable = !isMax && !canAfford,
+                pulsePhase = idx * 1.1f
             )
-            val btnRad = btnH * 0.5f
-            val btnText = if (isMax) "MAXED" else "UPGRADE · $cost C"
-            fillPaint.color = when {
-                isMax -> withAlpha(emeraldColor, 42)
-                canAfford -> upgrade.accentColor
-                else -> Color.argb(85, 30, 41, 59)
-            }
-            canvas.drawRoundRect(btnRect, btnRad, btnRad, fillPaint)
-            strokePaint.color = when {
-                isMax -> withAlpha(emeraldColor, 180)
-                canAfford -> upgrade.accentColor
-                else -> Color.argb(95, 148, 163, 184)
-            }
-            strokePaint.strokeWidth = 1.1f * density
-            canvas.drawRoundRect(btnRect, btnRad, btnRad, strokePaint)
-
-            monoPaint.textAlign = Paint.Align.CENTER
-            monoPaint.textSize = 10f * density
-            monoPaint.color = when {
-                isMax -> emeraldColor
-                canAfford -> bgColor
-                else -> Color.rgb(148, 163, 184)
-            }
-            canvas.drawText(btnText, btnRect.centerX(), btnRect.centerY() + 3.5f * density, monoPaint)
 
             canvas.restore()
         }
@@ -722,7 +935,7 @@ class ShopScreen(
         bottom: Float,
         engine: LoopEngine
     ) {
-        val gap = 10f * density
+        val gap = 9f * density
         val cardW = (right - left - gap) * 0.5f
         val cardH = (bottom - top - gap) * 0.5f
         val equippedSkin = engine.getEffectiveEquippedTrail()
@@ -740,85 +953,132 @@ class ShopScreen(
             val canAfford = engine.totalCoins >= skin.coinCost
             val flashP = (skinFlashTimer[idx] / 0.48f).coerceIn(0f, 1f)
 
-            val cardRad = 15f * density
-            fillPaint.color = Color.argb(232, 17, 22, 37)
-            canvas.drawRoundRect(cardRect, cardRad, cardRad, fillPaint)
+            val cardRad = 14f * density
+            drawObsidianCardShell(
+                canvas = canvas,
+                bounds = cardRect,
+                radius = cardRad,
+                borderColor = when {
+                    flashP > 0f -> Color.WHITE
+                    equipped -> cyanColor
+                    unlocked || canAfford -> skin.previewColor
+                    else -> slateText
+                },
+                borderAlpha = when {
+                    flashP > 0f -> (255 * flashP).toInt()
+                    equipped -> 245
+                    unlocked || canAfford -> 145
+                    else -> 78
+                },
+                strokeWidthDp = if (equipped || flashP > 0f) 1.75f else 1.15f,
+                auraColor = if (equipped) cyanColor else Color.TRANSPARENT
+            )
 
-            strokePaint.color = when {
-                flashP > 0f -> withAlpha(Color.WHITE, (255 * flashP).toInt())
-                equipped -> withAlpha(cyanColor, 235)
-                unlocked -> withAlpha(skin.previewColor, 130)
-                else -> Color.argb(72, 148, 163, 184)
-            }
-            strokePaint.strokeWidth = if (equipped || flashP > 0f) 1.8f * density else 1.2f * density
-            canvas.drawRoundRect(cardRect, cardRad, cardRad, strokePaint)
+            val pad = 10f * density
 
-            // Live mini-canvas orbital preview window
-            val pPad = 10f * density
-            val pHeight = cardH * 0.50f
-            previewRect.set(cardRect.left + pPad, cardRect.top + pPad, cardRect.right - pPad, cardRect.top + pPad + pHeight)
-            fillPaint.color = bgColor
-            canvas.drawRoundRect(previewRect, 11f * density, 11f * density, fillPaint)
-            strokePaint.color = withAlpha(skin.previewColor, 72)
+            // Top header: Rarity badge + status dot
+            val rarityColor = rarityColorFor(skin.rarity)
+            monoPaint.textSize = 8.4f * density
+            val badgeW = monoPaint.measureText(skin.rarity) + 12f * density
+            val badgeH = 16.5f * density
+            auxRect.set(cardRect.left + pad, cardRect.top + pad, cardRect.left + pad + badgeW, cardRect.top + pad + badgeH)
+            fillPaint.color = withAlpha(rarityColor, 36)
+            canvas.drawRoundRect(auxRect, 4.5f * density, 4.5f * density, fillPaint)
+            strokePaint.color = withAlpha(rarityColor, 165)
             strokePaint.strokeWidth = 1f
-            canvas.drawRoundRect(previewRect, 11f * density, 11f * density, strokePaint)
+            canvas.drawRoundRect(auxRect, 4.5f * density, 4.5f * density, strokePaint)
+            monoPaint.textAlign = Paint.Align.CENTER
+            monoPaint.color = rarityColor
+            canvas.drawText(skin.rarity, auxRect.centerX(), auxRect.centerY() + 3f * density, monoPaint)
+
+            if (equipped) {
+                monoPaint.textAlign = Paint.Align.RIGHT
+                monoPaint.textSize = 8.4f * density
+                monoPaint.color = cyanColor
+                canvas.drawText("ACTIVE", cardRect.right - pad, auxRect.centerY() + 3f * density, monoPaint)
+            }
+
+            // Enriched live mini-canvas orbital preview
+            val pTop = auxRect.bottom + 7f * density
+            val pHeight = cardH * 0.41f
+            previewRect.set(cardRect.left + pad, pTop, cardRect.right - pad, pTop + pHeight)
+            fillPaint.color = bgColor
+            canvas.drawRoundRect(previewRect, 10f * density, 10f * density, fillPaint)
+            strokePaint.color = withAlpha(skin.previewColor, 90)
+            strokePaint.strokeWidth = 1f
+            canvas.drawRoundRect(previewRect, 10f * density, 10f * density, strokePaint)
 
             drawLiveSkinPreview(canvas, previewRect, skin, idx)
 
-            // Skin title
-            titlePaint.textAlign = Paint.Align.CENTER
-            titlePaint.textSize = 12.5f * density
+            // Skin title & subtitle snugly between preview and CTA
+            titlePaint.textAlign = Paint.Align.LEFT
+            titlePaint.textSize = 12.8f * density
             titlePaint.color = Color.WHITE
-            canvas.drawText(skin.displayName, cardRect.centerX(), previewRect.bottom + cardH * 0.14f, titlePaint)
+            canvas.drawText(skin.displayName, cardRect.left + pad, previewRect.bottom + 17f * density, titlePaint)
 
             val subLabel = when {
                 equipped -> "Active Loop Trail"
                 skin == TrailGlow.SOLAR_FLARE_GOLD && engine.isVip() -> "VIP Gold Star Perk"
                 unlocked -> "Unlocked · Ready"
-                else -> "Unlock Theme"
+                else -> "Neon Orbit Trail"
             }
-            monoPaint.textAlign = Paint.Align.CENTER
+            monoPaint.textAlign = Paint.Align.LEFT
             monoPaint.textSize = 9f * density
-            monoPaint.color = Color.rgb(148, 163, 184)
-            canvas.drawText(subLabel, cardRect.centerX(), previewRect.bottom + cardH * 0.23f, monoPaint)
+            monoPaint.color = if (equipped) cyanColor else slateText
+            canvas.drawText(subLabel, cardRect.left + pad, previewRect.bottom + 30f * density, monoPaint)
 
-            // EQUIPPED / EQUIP / UNLOCK [Cost] button
-            val btnH = min(32f * density, cardH * 0.17f)
+            // Tactile 3D CTA button
+            val btnH = min(33f * density, cardH * 0.19f)
             val btnRect = skinBtnRects[idx]
             btnRect.set(
-                cardRect.left + 12f * density,
-                cardRect.bottom - 10f * density - btnH,
-                cardRect.right - 12f * density,
-                cardRect.bottom - 10f * density
+                cardRect.left + pad,
+                cardRect.bottom - pad - btnH,
+                cardRect.right - pad,
+                cardRect.bottom - pad
             )
-            val btnRad = btnH * 0.5f
-            val badgeText = when {
-                equipped -> "EQUIPPED"
+
+            val btnLabel = when {
+                equipped -> "✓ EQUIPPED"
                 unlocked -> "EQUIP"
-                else -> "UNLOCK ${skin.coinCost} C"
-            }
-            val btnAccent = when {
-                equipped -> cyanColor
-                unlocked -> skin.previewColor
-                canAfford -> goldColor
-                else -> Color.rgb(148, 163, 184)
+                else -> "${formatNumber(skin.coinCost)} C"
             }
 
-            fillPaint.color = when {
-                equipped -> withAlpha(cyanColor, 44)
-                unlocked -> withAlpha(skin.previewColor, 30)
-                canAfford -> withAlpha(goldColor, 34)
-                else -> Color.argb(70, 30, 41, 59)
+            if (equipped) {
+                drawTactileBevelButton(
+                    canvas = canvas,
+                    bounds = btnRect,
+                    label = btnLabel,
+                    isAffordable = false,
+                    isActiveBadge = true,
+                    isMaxed = false,
+                    accentColor = cyanColor,
+                    showLockWhenUnaffordable = false
+                )
+            } else if (unlocked) {
+                drawTactileBevelButton(
+                    canvas = canvas,
+                    bounds = btnRect,
+                    label = btnLabel,
+                    isAffordable = true,
+                    isActiveBadge = false,
+                    isMaxed = false,
+                    accentColor = skin.previewColor,
+                    showLockWhenUnaffordable = false,
+                    pulsePhase = idx * 0.9f
+                )
+            } else {
+                drawTactileBevelButton(
+                    canvas = canvas,
+                    bounds = btnRect,
+                    label = btnLabel,
+                    isAffordable = canAfford,
+                    isActiveBadge = false,
+                    isMaxed = false,
+                    accentColor = goldColor,
+                    showLockWhenUnaffordable = !canAfford,
+                    pulsePhase = idx * 0.9f
+                )
             }
-            canvas.drawRoundRect(btnRect, btnRad, btnRad, fillPaint)
-            strokePaint.color = withAlpha(btnAccent, if (equipped) 240 else 170)
-            strokePaint.strokeWidth = 1.2f * density
-            canvas.drawRoundRect(btnRect, btnRad, btnRad, strokePaint)
-
-            monoPaint.textAlign = Paint.Align.CENTER
-            monoPaint.textSize = 9.8f * density
-            monoPaint.color = btnAccent
-            canvas.drawText(badgeText, btnRect.centerX(), btnRect.centerY() + 3.4f * density, monoPaint)
         }
     }
 
@@ -826,26 +1086,51 @@ class ShopScreen(
         canvas.save()
         canvas.clipRect(bounds)
 
+        // Subtle mini grid backdrop
+        val step = bounds.width() / 5f
+        strokePaint.color = withAlpha(skin.previewColor, 22)
+        strokePaint.strokeWidth = 0.8f
+        var gx = bounds.left + step
+        while (gx < bounds.right) {
+            canvas.drawLine(gx, bounds.top, gx, bounds.bottom, strokePaint)
+            gx += step
+        }
+        val rowStep = bounds.height() / 3f
+        var gy = bounds.top + rowStep
+        while (gy < bounds.bottom) {
+            canvas.drawLine(bounds.left, gy, bounds.right, gy, strokePaint)
+            gy += rowStep
+        }
+
         val cx = bounds.centerX()
         val cy = bounds.centerY()
-        val rx = bounds.width() * 0.31f
-        val ry = bounds.height() * 0.27f
+        val rx = bounds.width() * 0.34f
+        val ry = bounds.height() * 0.30f
 
-        // Subtle inner dotted guide loop
-        strokePaint.color = withAlpha(skin.previewColor, 34)
+        // Center glowing target ring node inside preview loop
+        val ringPulse = 1f + 0.14f * sin(timeSec * 4.4f + index)
+        fillPaint.color = withAlpha(skin.previewColor, 40)
+        canvas.drawCircle(cx, cy, 8.5f * density * ringPulse, fillPaint)
+        strokePaint.color = withAlpha(skin.previewColor, 185)
+        strokePaint.strokeWidth = 1.4f * density
+        canvas.drawCircle(cx, cy, 5.2f * density, strokePaint)
+        fillPaint.color = Color.WHITE
+        canvas.drawCircle(cx, cy, 1.9f * density, fillPaint)
+
+        // Subtle inner guide oval
+        strokePaint.color = withAlpha(skin.previewColor, 38)
         strokePaint.strokeWidth = 1f
         canvas.drawOval(cx - rx, cy - ry, cx + rx, cy + ry, strokePaint)
 
-        // Orbiting token with trailing ribbon + micro-particles
-        val speed = 2.6f
+        val speed = 2.75f
         val headAngle = timeSec * speed + index * 1.1f
-        val trailSteps = 14
+        val trailSteps = 16
         path.reset()
         for (s in 0..trailSteps) {
             val backT = s.toFloat() / trailSteps
-            val ang = headAngle - backT * 2.2f
+            val ang = headAngle - backT * 2.4f
             val px = cx + cos(ang) * rx
-            val py = cy + sin(ang * 1.0f) * ry
+            val py = cy + sin(ang) * ry
             if (s == 0) path.moveTo(px, py) else path.lineTo(px, py)
         }
 
@@ -853,30 +1138,29 @@ class ShopScreen(
         strokePaint.strokeWidth = 6.5f * density
         canvas.drawPath(path, strokePaint)
 
-        strokePaint.color = withAlpha(skin.previewColor, 215)
-        strokePaint.strokeWidth = 2.6f * density
+        strokePaint.color = withAlpha(skin.previewColor, 225)
+        strokePaint.strokeWidth = 2.5f * density
         canvas.drawPath(path, strokePaint)
 
-        strokePaint.color = withAlpha(skin.secondaryColor, 220)
+        strokePaint.color = withAlpha(skin.secondaryColor, 225)
         strokePaint.strokeWidth = 1.1f * density
         canvas.drawPath(path, strokePaint)
 
-        // Micro-particles trailing behind the orbiting token
-        for (m in 1..4) {
-            val lag = headAngle - m * 0.38f
-            val mx = cx + cos(lag) * rx + sin(timeSec * 5f + m) * 2.5f * density
-            val my = cy + sin(lag) * ry + cos(timeSec * 4.5f + m) * 2.5f * density
-            fillPaint.color = withAlpha(skin.secondaryColor, 210 - m * 42)
-            canvas.drawCircle(mx, my, (2.2f - m * 0.32f) * density, fillPaint)
+        // Sparkling trail particles
+        for (m in 1..6) {
+            val lag = headAngle - m * 0.32f
+            val mx = cx + cos(lag) * rx + sin(timeSec * 5.6f + m * 1.3f) * 3f * density
+            val my = cy + sin(lag) * ry + cos(timeSec * 4.8f + m * 1.7f) * 3f * density
+            fillPaint.color = withAlpha(if (m % 2 == 0) skin.secondaryColor else Color.WHITE, 225 - m * 28)
+            canvas.drawCircle(mx, my, (2.2f - m * 0.22f) * density, fillPaint)
         }
 
-        // Orbiting glowing token head
         val hx = cx + cos(headAngle) * rx
         val hy = cy + sin(headAngle) * ry
-        fillPaint.color = withAlpha(skin.previewColor, 75)
-        canvas.drawCircle(hx, hy, 8f * density, fillPaint)
+        fillPaint.color = withAlpha(skin.previewColor, 90)
+        canvas.drawCircle(hx, hy, 7.5f * density, fillPaint)
         fillPaint.color = Color.WHITE
-        canvas.drawCircle(hx, hy, 3.6f * density, fillPaint)
+        canvas.drawCircle(hx, hy, 3.2f * density, fillPaint)
 
         canvas.restore()
     }
@@ -889,21 +1173,29 @@ class ShopScreen(
         bottom: Float,
         engine: LoopEngine
     ) {
-        val gap = 12f * density
+        val gap = 11f * density
         val totalH = bottom - top - gap
-        val heroH = totalH * 0.56f
+        val heroH = totalH * 0.57f
         val dropH = totalH - heroH
 
         val vip = engine.isVip()
-        val online = engine.isOnline()
 
-        // TOP HERO CARD — Ad-Free VIP Pass
+        // TOP HERO CARD — Ad-Free VIP Pass (#1E170A to #2B1F0A dark-gold metallic gradient)
         vipHeroRect.set(left, top, right, top + heroH)
-        val heroRad = 18f * density
-        fillPaint.color = Color.argb(238, 17, 22, 37)
-        canvas.drawRoundRect(vipHeroRect, heroRad, heroRad, fillPaint)
+        val heroRad = 16f * density
+        drawObsidianCardShell(
+            canvas = canvas,
+            bounds = vipHeroRect,
+            radius = heroRad,
+            borderColor = goldColor,
+            borderAlpha = if (vip) 245 else 215,
+            strokeWidthDp = 1.6f,
+            topColor = vipTopColor,
+            botColor = vipBotColor,
+            auraColor = goldColor
+        )
 
-        // Animated diagonal light-shimmer sweep passing every ~3.2s
+        // Animated diagonal gold shimmer sweep
         val shimmerCycle = (timeSec % 3.2f) / 1.1f
         if (shimmerCycle <= 1f) {
             canvas.save()
@@ -913,112 +1205,140 @@ class ShopScreen(
 
             val sweepX = vipHeroRect.left - vipHeroRect.width() * 0.4f +
                 shimmerCycle * (vipHeroRect.width() * 1.8f)
-            val grad = LinearGradient(
-                sweepX - 55f * density,
+            fillPaint.shader = LinearGradient(
+                sweepX - 58f * density,
                 vipHeroRect.top,
-                sweepX + 55f * density,
+                sweepX + 58f * density,
                 vipHeroRect.bottom,
                 intArrayOf(
                     Color.TRANSPARENT,
-                    withAlpha(goldColor, 42),
+                    withAlpha(goldColor, 56),
                     Color.TRANSPARENT
                 ),
                 null,
                 Shader.TileMode.CLAMP
             )
-            fillPaint.shader = grad
             canvas.drawRect(vipHeroRect, fillPaint)
             fillPaint.shader = null
             canvas.restore()
         }
 
-        strokePaint.color = withAlpha(goldColor, if (vip) 245 else 210)
-        strokePaint.strokeWidth = 1.6f * density
-        canvas.drawRoundRect(vipHeroRect, heroRad, heroRad, strokePaint)
-
-        // Pulsing BEST VALUE badge at top-right of hero card
-        val badgePulse = 0.86f + 0.14f * sin(timeSec * 4.5f)
-        monoPaint.textSize = 9.5f * density
+        // BEST VALUE / VIP ACTIVE pill top-right
+        val badgePulse = 0.88f + 0.12f * sin(timeSec * 4.5f)
+        monoPaint.textSize = 9f * density
         val badgeLabel = if (vip) "VIP ACTIVE" else "BEST VALUE"
-        val badgeW = monoPaint.measureText(badgeLabel) + 18f * density
-        val badgeH = 22f * density
+        val badgeW = monoPaint.measureText(badgeLabel) + 16f * density
+        val badgeH = 21f * density
         auxRect.set(
-            vipHeroRect.right - 14f * density - badgeW,
-            vipHeroRect.top + 14f * density,
-            vipHeroRect.right - 14f * density,
-            vipHeroRect.top + 14f * density + badgeH
+            vipHeroRect.right - 13f * density - badgeW,
+            vipHeroRect.top + 13f * density,
+            vipHeroRect.right - 13f * density,
+            vipHeroRect.top + 13f * density + badgeH
         )
-        fillPaint.color = withAlpha(goldColor, (44 * badgePulse).toInt())
+        fillPaint.color = withAlpha(goldColor, (52 * badgePulse).toInt())
         canvas.drawRoundRect(auxRect, badgeH * 0.5f, badgeH * 0.5f, fillPaint)
-        strokePaint.color = withAlpha(goldColor, (220 * badgePulse).toInt())
+        strokePaint.color = withAlpha(goldColor, (225 * badgePulse).toInt())
         strokePaint.strokeWidth = 1f * density
         canvas.drawRoundRect(auxRect, badgeH * 0.5f, badgeH * 0.5f, strokePaint)
         monoPaint.textAlign = Paint.Align.CENTER
         monoPaint.color = goldColor
-        canvas.drawText(badgeLabel, auxRect.centerX(), auxRect.centerY() + 3.3f * density, monoPaint)
+        canvas.drawText(badgeLabel, auxRect.centerX(), auxRect.centerY() + 3.2f * density, monoPaint)
 
-        // Hero Crown icon + title
+        // Glowing crown emblem with radiant rays
         val crownX = vipHeroRect.left + 32f * density
         val crownY = vipHeroRect.top + 32f * density
-        drawCrownVectorIcon(canvas, crownX, crownY, 13f * density, goldColor)
+        fillPaint.shader = RadialGradient(
+            crownX,
+            crownY,
+            24f * density,
+            withAlpha(goldColor, 95),
+            withAlpha(goldColor, 0),
+            Shader.TileMode.CLAMP
+        )
+        canvas.drawCircle(crownX, crownY, 24f * density, fillPaint)
+        fillPaint.shader = null
+
+        strokePaint.color = withAlpha(goldColor, 145)
+        strokePaint.strokeWidth = 1.2f * density
+        for (ray in 0 until 8) {
+            val a = ray * (PI.toFloat() / 4f) + timeSec * 0.45f
+            val rIn = 15f * density
+            val rOut = 20f * density
+            canvas.drawLine(
+                crownX + cos(a) * rIn,
+                crownY + sin(a) * rIn,
+                crownX + cos(a) * rOut,
+                crownY + sin(a) * rOut,
+                strokePaint
+            )
+        }
+        drawCrownVectorIcon(canvas, crownX, crownY, 12f * density, goldColor)
 
         titlePaint.textAlign = Paint.Align.LEFT
-        titlePaint.textSize = 18f * density
+        titlePaint.textSize = 17.5f * density
         titlePaint.color = Color.WHITE
-        canvas.drawText("Ad-Free VIP Pass", vipHeroRect.left + 54f * density, vipHeroRect.top + 36f * density, titlePaint)
+        canvas.drawText("Ad-Free VIP Pass", vipHeroRect.left + 58f * density, vipHeroRect.top + 31f * density, titlePaint)
 
         monoPaint.textAlign = Paint.Align.LEFT
-        monoPaint.textSize = 9.5f * density
+        monoPaint.textSize = 9.2f * density
         monoPaint.color = goldColor
         canvas.drawText(
-            "GOOGLE PLAY ONE-TIME PASS",
-            vipHeroRect.left + 54f * density,
-            vipHeroRect.top + 52f * density,
+            "ONE-TIME LIFETIME UNLOCK",
+            vipHeroRect.left + 58f * density,
+            vipHeroRect.top + 46f * density,
             monoPaint
         )
 
-        // Crisp perk bullets
-        val perks = arrayOf(
-            "Zero Interstitial Ads",
-            "2x Fever Charge Rate",
-            "Exclusive Gold Star Trail"
-        )
-        var perkY = vipHeroRect.top + heroH * 0.39f
-        val perkStep = heroH * 0.125f
-        titlePaint.textAlign = Paint.Align.LEFT
-        titlePaint.textSize = 12.5f * density
-        for (perk in perks) {
-            fillPaint.color = goldColor
-            canvas.drawCircle(vipHeroRect.left + 22f * density, perkY - 4f * density, 2.8f * density, fillPaint)
-            titlePaint.color = Color.rgb(226, 232, 240)
-            canvas.drawText(perk, vipHeroRect.left + 34f * density, perkY, titlePaint)
-            perkY += perkStep
-        }
-
-        // Glowing gold CTA button showing real Play Store price
-        val ctaH = min(44f * density, heroH * 0.21f)
+        // 3 compact icon-backed perk rows
+        val ctaH = min(42f * density, heroH * 0.21f)
         vipCtaRect.set(
-            vipHeroRect.left + 14f * density,
-            vipHeroRect.bottom - 14f * density - ctaH,
-            vipHeroRect.right - 14f * density,
-            vipHeroRect.bottom - 14f * density
+            vipHeroRect.left + 13f * density,
+            vipHeroRect.bottom - 13f * density - ctaH,
+            vipHeroRect.right - 13f * density,
+            vipHeroRect.bottom - 13f * density
         )
-        val vipPriceText = if (vip) {
-            "OWNED · ALL VIP PERKS ACTIVE"
-        } else {
-            "UNLOCK VIP · ${engine.getPriceLabel(MonetizationManager.PRODUCT_VIP_FOUNDER, "$4.99")}"
-        }
-        val vipEnabled = vip || online
-        fillPaint.color = if (vip) withAlpha(emeraldColor, 42) else if (vipEnabled) goldColor else withAlpha(goldColor, 70)
-        canvas.drawRoundRect(vipCtaRect, ctaH * 0.5f, ctaH * 0.5f, fillPaint)
-        strokePaint.color = if (vip) emeraldColor else goldColor
-        strokePaint.strokeWidth = 1.4f * density
-        canvas.drawRoundRect(vipCtaRect, ctaH * 0.5f, ctaH * 0.5f, strokePaint)
 
-        monoPaint.textAlign = Paint.Align.CENTER
-        monoPaint.textSize = 11.5f * density
-        monoPaint.color = if (vip) emeraldColor else bgColor
-        canvas.drawText(vipPriceText, vipCtaRect.centerX(), vipCtaRect.centerY() + 4f * density, monoPaint)
+        val perksTop = vipHeroRect.top + 60f * density
+        val perksBottom = vipCtaRect.top - 10f * density
+        val rowH = (perksBottom - perksTop) / 3f
+        val perkLabels = arrayOf("No Interstitial Ads", "2x Fever Charge", "Exclusive Gold Star Trail")
+        for (i in 0 until 3) {
+            val rowCy = perksTop + rowH * (i + 0.5f)
+            val iconCx = vipHeroRect.left + 25f * density
+            auxRect.set(
+                iconCx - 10.5f * density,
+                rowCy - 10.5f * density,
+                iconCx + 10.5f * density,
+                rowCy + 10.5f * density
+            )
+            fillPaint.color = withAlpha(goldColor, 34)
+            canvas.drawRoundRect(auxRect, 6f * density, 6f * density, fillPaint)
+            strokePaint.color = withAlpha(goldColor, 145)
+            strokePaint.strokeWidth = 1f
+            canvas.drawRoundRect(auxRect, 6f * density, 6f * density, strokePaint)
+
+            drawVipPerkVectorIcon(canvas, i, iconCx, rowCy, 5.5f * density)
+
+            titlePaint.textAlign = Paint.Align.LEFT
+            titlePaint.textSize = 12.2f * density
+            titlePaint.color = Color.rgb(241, 245, 249)
+            canvas.drawText(perkLabels[i], iconCx + 18f * density, rowCy + 4.2f * density, titlePaint)
+        }
+
+        // VIP CTA — NEVER shows LOADING..., always real price or $1.99 fallback
+        val vipPriceLabel = engine.getPriceLabel(MonetizationManager.PRODUCT_VIP_FOUNDER, "$1.99")
+        val vipCtaText = if (vip) "✓ VIP PASS ACTIVE" else "UNLOCK VIP · $vipPriceLabel"
+        drawTactileBevelButton(
+            canvas = canvas,
+            bounds = vipCtaRect,
+            label = vipCtaText,
+            isAffordable = !vip,
+            isActiveBadge = false,
+            isMaxed = vip,
+            accentColor = goldColor,
+            showLockWhenUnaffordable = false,
+            pulsePhase = 0.4f
+        )
 
         // BOTTOM CARD — FREE SUPPLY DROP
         val dropTop = vipHeroRect.bottom + gap
@@ -1029,59 +1349,158 @@ class ShopScreen(
         canvas.save()
         canvas.scale(dropScale, dropScale, dropCardRect.centerX(), dropCardRect.centerY())
 
-        val dropRad = 18f * density
-        fillPaint.color = Color.argb(232, 17, 22, 37)
-        canvas.drawRoundRect(dropCardRect, dropRad, dropRad, fillPaint)
+        val dropRad = 16f * density
+        val breatheAlpha = (145 + 95 * sin(timeSec * 3.2f)).toInt().coerceIn(100, 245)
+        drawObsidianCardShell(
+            canvas = canvas,
+            bounds = dropCardRect,
+            radius = dropRad,
+            borderColor = cyanColor,
+            borderAlpha = breatheAlpha,
+            strokeWidthDp = 1.5f,
+            auraColor = cyanColor
+        )
 
-        // Cyan animated breathing border
-        val breatheAlpha = (145 + 100 * sin(timeSec * 3.2f)).toInt().coerceIn(90, 250)
-        strokePaint.color = withAlpha(cyanColor, breatheAlpha)
-        strokePaint.strokeWidth = 1.5f * density
-        canvas.drawRoundRect(dropCardRect, dropRad, dropRad, strokePaint)
+        // Left animated supply crate + coin-burst graphic
+        val crateCx = dropCardRect.left + 40f * density
+        val crateCy = dropCardRect.top + (dropH - 48f * density) * 0.5f + 4f * density
+        val bobY = sin(timeSec * 3.1f) * 3f * density
 
-        // Gently bobbing supply crate / star vector icon
-        val bobY = sin(timeSec * 3.1f) * 3.5f * density
-        val crateCx = dropCardRect.left + 38f * density
-        val crateCy = dropCardRect.top + dropH * 0.36f + bobY
-        drawSupplyCrateIcon(canvas, crateCx, crateCy, 15f * density)
+        fillPaint.shader = RadialGradient(
+            crateCx,
+            crateCy + bobY,
+            26f * density,
+            withAlpha(cyanColor, 85),
+            withAlpha(cyanColor, 0),
+            Shader.TileMode.CLAMP
+        )
+        canvas.drawCircle(crateCx, crateCy + bobY, 26f * density, fillPaint)
+        fillPaint.shader = null
+
+        // Orbiting coin sparks around crate
+        for (c in 0 until 4) {
+            val ang = timeSec * 2.2f + c * (PI.toFloat() * 0.5f)
+            val cxOrb = crateCx + cos(ang) * 21f * density
+            val cyOrb = crateCy + bobY + sin(ang) * 14f * density
+            fillPaint.color = if (c % 2 == 0) goldColor else cyanColor
+            canvas.drawCircle(cxOrb, cyOrb, 2.2f * density, fillPaint)
+        }
+        drawSupplyCrateIcon(canvas, crateCx, crateCy + bobY, 15f * density)
+
+        val infoLeft = dropCardRect.left + 74f * density
+        val headerY = dropCardRect.top + 26f * density
+        titlePaint.textAlign = Paint.Align.LEFT
+        titlePaint.textSize = 14.5f * density
+        titlePaint.color = Color.WHITE
+        canvas.drawText("FREE SUPPLY DROP", infoLeft, headerY, titlePaint)
+
+        // WATCH AD pill tag on top-right
+        val tagText = if (vip) "VIP 0s" else "WATCH AD"
+        monoPaint.textSize = 8.4f * density
+        val tagW = monoPaint.measureText(tagText) + 12f * density
+        val tagH = 17f * density
+        auxRect.set(
+            dropCardRect.right - 13f * density - tagW,
+            headerY - 12f * density,
+            dropCardRect.right - 13f * density,
+            headerY - 12f * density + tagH
+        )
+        fillPaint.color = withAlpha(cyanColor, 34)
+        canvas.drawRoundRect(auxRect, tagH * 0.5f, tagH * 0.5f, fillPaint)
+        strokePaint.color = withAlpha(cyanColor, 165)
+        strokePaint.strokeWidth = 1f
+        canvas.drawRoundRect(auxRect, tagH * 0.5f, tagH * 0.5f, strokePaint)
+        monoPaint.textAlign = Paint.Align.CENTER
+        monoPaint.color = cyanColor
+        canvas.drawText(tagText, auxRect.centerX(), auxRect.centerY() + 3f * density, monoPaint)
+
+        // Bold +150 COINS gold callout
+        monoPaint.textAlign = Paint.Align.LEFT
+        monoPaint.textSize = 16f * density
+        monoPaint.color = goldColor
+        canvas.drawText("+150 COINS", infoLeft, headerY + 21f * density, monoPaint)
 
         titlePaint.textAlign = Paint.Align.LEFT
-        titlePaint.textSize = 16.5f * density
-        titlePaint.color = Color.WHITE
-        canvas.drawText("FREE SUPPLY DROP", dropCardRect.left + 68f * density, dropCardRect.top + dropH * 0.32f, titlePaint)
-
-        monoPaint.textAlign = Paint.Align.LEFT
-        monoPaint.textSize = 10.5f * density
-        monoPaint.color = cyanColor
-        val dropSub = if (vip) "+150 COINS · VIP 0-SEC INSTANT CLAIM" else "+150 COINS · OPT-IN REWARDED BOOST"
-        canvas.drawText(dropSub, dropCardRect.left + 68f * density, dropCardRect.top + dropH * 0.46f, monoPaint)
-
-        val dropBtnH = min(42f * density, dropH * 0.25f)
-        dropCtaRect.set(
-            dropCardRect.left + 14f * density,
-            dropCardRect.bottom - 14f * density - dropBtnH,
-            dropCardRect.right - 14f * density,
-            dropCardRect.bottom - 14f * density
+        titlePaint.textSize = 10.5f * density
+        titlePaint.color = slateText
+        canvas.drawText(
+            if (vip) "Instant VIP coin cache" else "Rewarded AdMob drop",
+            infoLeft,
+            headerY + 35f * density,
+            titlePaint
         )
-        val rewardReady = engine.isRewardedAvailable()
-        val dropBtnLabel = when {
-            vip -> "CLAIM BOOST (+150 C · 0s)"
-            !online -> "OFFLINE · CONNECT TO CLAIM"
-            !rewardReady -> "AD LOADING..."
-            else -> "CLAIM BOOST (+150 COINS)"
-        }
-        fillPaint.color = if (rewardReady) cyanColor else withAlpha(cyanColor, 52)
-        canvas.drawRoundRect(dropCtaRect, dropBtnH * 0.5f, dropBtnH * 0.5f, fillPaint)
-        strokePaint.color = withAlpha(cyanColor, if (rewardReady) 255 else 100)
-        strokePaint.strokeWidth = 1.2f * density
-        canvas.drawRoundRect(dropCtaRect, dropBtnH * 0.5f, dropBtnH * 0.5f, strokePaint)
 
-        monoPaint.textAlign = Paint.Align.CENTER
-        monoPaint.textSize = 11f * density
-        monoPaint.color = if (rewardReady) bgColor else Color.rgb(148, 163, 184)
-        canvas.drawText(dropBtnLabel, dropCtaRect.centerX(), dropCtaRect.centerY() + 4f * density, monoPaint)
+        val dropBtnH = min(40f * density, dropH * 0.28f)
+        dropCtaRect.set(
+            dropCardRect.left + 13f * density,
+            dropCardRect.bottom - 13f * density - dropBtnH,
+            dropCardRect.right - 13f * density,
+            dropCardRect.bottom - 13f * density
+        )
+
+        drawTactileBevelButton(
+            canvas = canvas,
+            bounds = dropCtaRect,
+            label = if (vip) "CLAIM +150 C · 0s" else "CLAIM +150 C",
+            isAffordable = true,
+            isActiveBadge = false,
+            isMaxed = false,
+            accentColor = cyanColor,
+            showLockWhenUnaffordable = false,
+            pulsePhase = 1.6f
+        )
 
         canvas.restore()
+    }
+
+    private fun drawVipPerkVectorIcon(canvas: Canvas, index: Int, cx: Float, cy: Float, r: Float) {
+        strokePaint.color = goldColor
+        strokePaint.strokeWidth = 1.4f * density
+        when (index) {
+            0 -> {
+                // No interstitial ads slash circle
+                canvas.drawCircle(cx, cy, r, strokePaint)
+                canvas.drawLine(cx - r * 0.7f, cy + r * 0.7f, cx + r * 0.7f, cy - r * 0.7f, strokePaint)
+            }
+            1 -> {
+                // Lightning bolt for 2x Fever Charge
+                path.reset()
+                path.moveTo(cx + r * 0.2f, cy - r)
+                path.lineTo(cx - r * 0.55f, cy + r * 0.1f)
+                path.lineTo(cx + r * 0.05f, cy + r * 0.1f)
+                path.lineTo(cx - r * 0.2f, cy + r)
+                path.lineTo(cx + r * 0.55f, cy - r * 0.1f)
+                path.lineTo(cx - r * 0.05f, cy - r * 0.1f)
+                path.close()
+                fillPaint.color = goldColor
+                canvas.drawPath(path, fillPaint)
+            }
+            else -> {
+                // Star for Exclusive Gold Star Trail
+                path.reset()
+                for (i in 0 until 8) {
+                    val rad = if (i % 2 == 0) r * 1.05f else r * 0.42f
+                    val a = (PI * i / 4.0) - PI * 0.5
+                    val px = cx + (cos(a) * rad).toFloat()
+                    val py = cy + (sin(a) * rad).toFloat()
+                    if (i == 0) path.moveTo(px, py) else path.lineTo(px, py)
+                }
+                path.close()
+                fillPaint.color = goldColor
+                canvas.drawPath(path, fillPaint)
+            }
+        }
+    }
+
+    private fun drawLockVectorIcon(canvas: Canvas, cx: Float, cy: Float, r: Float, color: Int) {
+        strokePaint.color = color
+        strokePaint.strokeWidth = 1.3f * density
+        auxRect.set(cx - r * 0.6f, cy - r * 0.95f, cx + r * 0.6f, cy + r * 0.1f)
+        canvas.drawArc(auxRect, 180f, 180f, false, strokePaint)
+
+        auxRect.set(cx - r * 0.85f, cy - r * 0.22f, cx + r * 0.85f, cy + r * 0.95f)
+        fillPaint.color = color
+        canvas.drawRoundRect(auxRect, 1.8f * density, 1.8f * density, fillPaint)
     }
 
     private fun drawUpgradeVectorIcon(
@@ -1093,18 +1512,17 @@ class ShopScreen(
     ) {
         val color = upgrade.accentColor
         strokePaint.color = color
-        strokePaint.strokeWidth = 2.0f * density
-        fillPaint.color = withAlpha(color, 110)
+        strokePaint.strokeWidth = 1.9f * density
+        fillPaint.color = withAlpha(color, 120)
 
         when (upgrade) {
             ArmoryUpgrade.FEVER_MAGNET -> {
-                // Horseshoe U-magnet arc + poles
                 auxRect.set(cx - r * 0.78f, cy - r * 0.78f, cx + r * 0.78f, cy + r * 0.78f)
                 canvas.drawArc(auxRect, 180f, 180f, false, strokePaint)
                 canvas.drawLine(cx - r * 0.78f, cy, cx - r * 0.78f, cy + r * 0.65f, strokePaint)
                 canvas.drawLine(cx + r * 0.78f, cy, cx + r * 0.78f, cy + r * 0.65f, strokePaint)
                 fillPaint.color = cyanColor
-                canvas.drawCircle(cx, cy + r * 0.55f, 3f * density, fillPaint)
+                canvas.drawCircle(cx, cy + r * 0.55f, 2.8f * density, fillPaint)
             }
             ArmoryUpgrade.SHIELD_MATRIX -> {
                 path.reset()
@@ -1159,7 +1577,7 @@ class ShopScreen(
         path.lineTo(cx + r, cy + r * 0.62f)
         path.close()
 
-        fillPaint.color = withAlpha(color, 115)
+        fillPaint.color = withAlpha(color, 135)
         canvas.drawPath(path, fillPaint)
         strokePaint.color = color
         strokePaint.strokeWidth = 1.8f * density
@@ -1168,13 +1586,12 @@ class ShopScreen(
 
     private fun drawSupplyCrateIcon(canvas: Canvas, cx: Float, cy: Float, r: Float) {
         auxRect.set(cx - r, cy - r, cx + r, cy + r)
-        fillPaint.color = withAlpha(cyanColor, 42)
+        fillPaint.color = withAlpha(cyanColor, 44)
         canvas.drawRoundRect(auxRect, 5f * density, 5f * density, fillPaint)
         strokePaint.color = cyanColor
         strokePaint.strokeWidth = 1.6f * density
         canvas.drawRoundRect(auxRect, 5f * density, 5f * density, strokePaint)
 
-        // Glowing gold star emblem inside crate
         path.reset()
         for (i in 0 until 8) {
             val rad = if (i % 2 == 0) r * 0.58f else r * 0.25f
@@ -1222,6 +1639,34 @@ class ShopScreen(
                 )
             )
         }
+    }
+
+    private fun rarityColorFor(rarity: String): Int = when (rarity) {
+        "STARTER" -> cyanColor
+        "RARE" -> goldColor
+        "EPIC" -> magentaColor
+        "MYTHIC" -> emeraldColor
+        else -> cyanColor
+    }
+
+    private fun formatNumber(value: Int): String {
+        val str = value.toString()
+        if (str.length <= 3) return str
+        val sb = StringBuilder()
+        var count = 0
+        for (i in str.length - 1 downTo 0) {
+            sb.append(str[i])
+            count++
+            if (count % 3 == 0 && i > 0) sb.append(',')
+        }
+        return sb.reverse().toString()
+    }
+
+    private fun blendColor(c1: Int, c2: Int, t: Float): Int {
+        val r = (Color.red(c1) + (Color.red(c2) - Color.red(c1)) * t).toInt().coerceIn(0, 255)
+        val g = (Color.green(c1) + (Color.green(c2) - Color.green(c1)) * t).toInt().coerceIn(0, 255)
+        val b = (Color.blue(c1) + (Color.blue(c2) - Color.blue(c1)) * t).toInt().coerceIn(0, 255)
+        return Color.rgb(r, g, b)
     }
 
     private fun withAlpha(color: Int, alpha: Int): Int {

@@ -77,7 +77,11 @@ class MainActivity : ComponentActivity(), MonetizationHost {
         }
     }
 
-    override fun requestRewardedAction(actionType: RewardedActionType, onGranted: () -> Unit) {
+    override fun requestRewardedAction(
+        actionType: RewardedActionType,
+        onGranted: () -> Unit,
+        onUnavailable: () -> Unit
+    ) {
         runOnUiThread {
             monetizationManager.triggerOptInRewardedAction(
                 activity = this,
@@ -85,6 +89,7 @@ class MainActivity : ComponentActivity(), MonetizationHost {
                 onGranted = onGranted,
                 onUnavailable = { message ->
                     loopEngine.showToast(message)
+                    onUnavailable()
                 }
             )
         }

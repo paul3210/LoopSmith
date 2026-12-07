@@ -170,17 +170,8 @@ class MonetizationManager(
     fun isRewardedAdReady(): Boolean = rewardedAd != null
 
     fun getFormattedPrice(productId: String, fallback: String): String {
-        if (!isOnline()) return "OFFLINE"
         val details = productDetailsCache[productId]
-        if (details != null) {
-            return details.oneTimePurchaseOfferDetails?.formattedPrice ?: fallback
-        }
-        return when (storeStatus) {
-            BillingStoreStatus.CONNECTING -> "LOADING..."
-            BillingStoreStatus.UNAVAILABLE -> "N/A"
-            BillingStoreStatus.READY -> if (isQueryingProducts) "LOADING..." else fallback
-            BillingStoreStatus.OFFLINE -> "OFFLINE"
-        }
+        return details?.oneTimePurchaseOfferDetails?.formattedPrice ?: fallback
     }
 
     fun isProductPurchasable(productId: String): Boolean {

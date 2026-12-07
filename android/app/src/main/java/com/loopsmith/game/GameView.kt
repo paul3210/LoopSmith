@@ -238,6 +238,7 @@ class GameView(
         when (engine.state) {
             EngineState.HOME -> drawHomeOverlay(canvas, w, h)
             EngineState.PAUSED -> drawPauseOverlay(canvas, w, h)
+            EngineState.REVIVE_PROMPT -> drawRevivePromptOverlay(canvas, w, h)
             EngineState.GAME_OVER -> drawGameOverOverlay(canvas, w, h)
             EngineState.PLAYING, EngineState.SHOP -> Unit
         }
@@ -599,17 +600,34 @@ class GameView(
 
         for (node in engine.nodes) {
             val color = engine.colorForNodeType(node.type)
-            val pulse = 1f + 0.08f * sin(t * 5.2f + node.phase)
+            val isTelegraph = node.type == NodeType.RED_HAZARD && node.telegraphTimer > 0f
+            val isPulseActive = node.type == NodeType.RED_HAZARD && node.pulseActiveTimer > 0f
+            val pulseScale = if (isPulseActive) 1.38f else 1f
+            val pulse = (1f + 0.08f * sin(t * 5.2f + node.phase)) * pulseScale
             val r = node.radius * pulse
             val alpha = if (node.spawnGraceTimer > 0f) 130 else 255
 
             // Tight subtle outer halo (~55% to 60% of a 6-column cell width in diameter)
-            fillPaint.color = withAlpha(color, if (node.spawnGraceTimer > 0f) 18 else 32)
+            fillPaint.color = withAlpha(color, if (isPulseActive) 70 else if (node.spawnGraceTimer > 0f) 18 else 32)
             canvas.drawCircle(node.pos.x, node.pos.y, r * 1.45f, fillPaint)
+
+            // Waves 5+ warning telegraph ring before danger radius expansion
+            if (isTelegraph) {
+                val warnRatio = (node.telegraphTimer / 0.85f).coerceIn(0f, 1f)
+                val warnR = node.radius * (1.2f + (1f - warnRatio) * 0.9f)
+                strokePaint.color = withAlpha(goldColor, (150 + 100 * sin(t * 24f)).toInt().coerceIn(80, 255))
+                strokePaint.strokeWidth = 2.0f * density
+                canvas.drawCircle(node.pos.x, node.pos.y, warnR, strokePaint)
+            } else if (isPulseActive) {
+                strokePaint.color = withAlpha(hazardColor, 200)
+                strokePaint.strokeWidth = 2.2f * density
+                canvas.drawCircle(node.pos.x, node.pos.y, node.radius * 1.55f, strokePaint)
+            }
 
             if (node.type == NodeType.RED_HAZARD && showGrazeZone && node.spawnGraceTimer <= 0f) {
                 grazeRingPaint.color = withAlpha(goldColor, 85)
-                canvas.drawCircle(node.pos.x, node.pos.y, node.radius + 18f * density, grazeRingPaint)
+                val grazeR = node.radius * (if (isPulseActive) 1.55f else 1f) + 18f * density
+                canvas.drawCircle(node.pos.x, node.pos.y, grazeR, grazeRingPaint)
             }
 
             canvas.save()
@@ -638,7 +656,7 @@ class GameView(
                 }
                 NodeType.RED_HAZARD -> {
                     drawStar(canvas, 8, r * 1.12f, r * 0.52f, strokePaint)
-                    fillPaint.color = withAlpha(color, 130)
+                    fillPaint.color = withAlpha(if (isTelegraph) goldColor else color, 140)
                     canvas.drawCircle(0f, 0f, r * 0.32f, fillPaint)
                 }
             }
@@ -730,11 +748,16 @@ class GameView(
 
         monoPaint.textAlign = Paint.Align.LEFT
         monoPaint.textSize = 9.5f * density
-        monoPaint.color = if (engine.isVip()) goldColor else Color.argb(185, 203, 213, 225)
+        monoPaint.color = if (engine.reviveInvulnTimer > 0f) cyanColor else if (engine.isVip()) goldColor else Color.argb(185, 203, 213, 225)
         val vipTag = if (engine.isVip()) "VIP · " else ""
-        val shieldTag = if (engine.state == EngineState.PLAYING && engine.shieldCharges > 0) " · SHD" else ""
+        val runCoinsTag = if (engine.state == EngineState.PLAYING && engine.runCoins > 0) " (+${engine.runCoins})" else ""
+        val shieldTag = when {
+            engine.reviveInvulnTimer > 0f -> String.format(Locale.US, " · INV %.1fs", engine.reviveInvulnTimer)
+            engine.state == EngineState.PLAYING && engine.shieldCharges > 0 -> " · SHD"
+            else -> ""
+        }
         canvas.drawText(
-            "${vipTag}C:${engine.totalCoins} · S:${engine.getSparks()}${shieldTag}",
+            "${vipTag}C:${engine.totalCoins}${runCoinsTag} · S:${engine.getSparks()}${shieldTag}",
             sidePad,
             topY + 32f * density,
             monoPaint
@@ -827,6 +850,138 @@ class GameView(
         monoPaint.textSize = 9.5f * density
         monoPaint.color = textColor
         canvas.drawText(label, rect.centerX(), rect.centerY() + 3.4f * density, monoPaint)
+    }
+
+    private fun drawRevivePromptOverlay(canvas: Canvas, w: Float, h: Float) {
+        fillPaint.color = Color.argb(226, 9, 12, 20)
+        canvas.drawRect(0f, 0f, w, h, fillPaint)
+
+        val cx = w * 0.5f
+        val cardW = min(w - 28f * density, 326f * density)
+        val cardH = 330f * density
+        val cardTop = (h - cardH) * 0.5f
+        reusableRect.set(cx - cardW * 0.5f, cardTop, cx + cardW * 0.5f, cardTop + cardH)
+
+        fillPaint.color = Color.rgb(15, 21, 36)
+        canvas.drawRoundRect(reusableRect, 20f * density, 20f * density, fillPaint)
+        strokePaint.color = withAlpha(hazardColor, 205)
+        strokePaint.strokeWidth = 1.6f * density
+        canvas.drawRoundRect(reusableRect, 20f * density, 20f * density, strokePaint)
+
+        // Title: SYSTEM BREACH
+        textPaint.textAlign = Paint.Align.CENTER
+        textPaint.textSize = 23f * density
+        textPaint.color = hazardColor
+        canvas.drawText("SYSTEM BREACH", cx, cardTop + 38f * density, textPaint)
+
+        monoPaint.textAlign = Paint.Align.CENTER
+        monoPaint.textSize = 10f * density
+        monoPaint.color = Color.rgb(148, 163, 184)
+        canvas.drawText("RECOVER CONNECTION BEFORE DATA WIPE", cx, cardTop + 56f * density, monoPaint)
+
+        // Stat grid: Current Wave | Run Score | Unbanked Coins at Risk
+        val statsTop = cardTop + 72f * density
+        val statsH = 74f * density
+        val statPad = 14f * density
+        val statRect = RectF(reusableRect.left + statPad, statsTop, reusableRect.right - statPad, statsTop + statsH)
+        fillPaint.color = Color.argb(200, 9, 12, 20)
+        canvas.drawRoundRect(statRect, 12f * density, 12f * density, fillPaint)
+        strokePaint.color = Color.argb(65, 255, 184, 0)
+        strokePaint.strokeWidth = 1f
+        canvas.drawRoundRect(statRect, 12f * density, 12f * density, strokePaint)
+
+        val colW = statRect.width() / 2f
+        monoPaint.textAlign = Paint.Align.CENTER
+        monoPaint.textSize = 9.5f * density
+        monoPaint.color = Color.rgb(148, 163, 184)
+        canvas.drawText("WAVE", statRect.left + colW * 0.5f, statsTop + 18f * density, monoPaint)
+        canvas.drawText("RUN SCORE", statRect.left + colW * 1.5f, statsTop + 18f * density, monoPaint)
+
+        monoPaint.textSize = 16f * density
+        monoPaint.color = cyanColor
+        canvas.drawText("${engine.waveNumber}", statRect.left + colW * 0.5f, statsTop + 36f * density, monoPaint)
+        monoPaint.color = Color.WHITE
+        canvas.drawText("${engine.score}", statRect.left + colW * 1.5f, statsTop + 36f * density, monoPaint)
+
+        // Unbanked Coins at Risk in gold (#FFB800)
+        monoPaint.textSize = 11.5f * density
+        monoPaint.color = goldColor
+        canvas.drawText(
+            "UNBANKED COINS AT RISK: ${engine.runCoins} C",
+            cx,
+            statsTop + 60f * density,
+            monoPaint
+        )
+
+        // 5-second visual countdown arc ring + pulsing cyan WATCH AD TO REVIVE button
+        val countdownRatio = (engine.reviveCountdownSec / LoopEngine.REVIVE_COUNTDOWN_SEC).coerceIn(0f, 1f)
+        val secondsLeft = kotlin.math.ceil(engine.reviveCountdownSec.toDouble()).toInt().coerceIn(0, 5)
+        val btnW = cardW - 28f * density
+        val btnH = 52f * density
+        val btnTop = statsTop + statsH + 22f * density
+        engine.reviveWatchAdRect.set(cx - btnW * 0.5f, btnTop, cx + btnW * 0.5f, btnTop + btnH)
+
+        val pulseGlow = (75 + 55 * sin(engine.timeSec * 6f)).toInt().coerceIn(30, 140)
+        reusableRect.set(
+            engine.reviveWatchAdRect.left - 3f * density,
+            engine.reviveWatchAdRect.top - 3f * density,
+            engine.reviveWatchAdRect.right + 3f * density,
+            engine.reviveWatchAdRect.bottom + 3f * density
+        )
+        fillPaint.color = withAlpha(cyanColor, pulseGlow)
+        canvas.drawRoundRect(reusableRect, 15f * density, 15f * density, fillPaint)
+
+        fillPaint.color = cyanColor
+        canvas.drawRoundRect(engine.reviveWatchAdRect, 13f * density, 13f * density, fillPaint)
+
+        // 5-second visual countdown ring inside left of button
+        val ringR = 14f * density
+        val ringCx = engine.reviveWatchAdRect.left + 26f * density
+        val ringCy = engine.reviveWatchAdRect.centerY()
+        strokePaint.color = Color.argb(65, 9, 12, 20)
+        strokePaint.strokeWidth = 3f * density
+        canvas.drawCircle(ringCx, ringCy, ringR, strokePaint)
+
+        reusableRect.set(ringCx - ringR, ringCy - ringR, ringCx + ringR, ringCy + ringR)
+        strokePaint.color = bgColor
+        strokePaint.strokeWidth = 3.2f * density
+        canvas.drawArc(reusableRect, -90f, 360f * countdownRatio, false, strokePaint)
+
+        monoPaint.textAlign = Paint.Align.CENTER
+        monoPaint.textSize = 11f * density
+        monoPaint.color = bgColor
+        canvas.drawText("${secondsLeft}s", ringCx, ringCy + 3.8f * density, monoPaint)
+
+        textPaint.textAlign = Paint.Align.CENTER
+        textPaint.textSize = 13f * density
+        textPaint.color = bgColor
+        val reviveLabel = when {
+            engine.isWaitingForReviveAd -> "LOADING REVIVE..."
+            engine.isVip() -> "▶ VIP REVIVE (0s)"
+            else -> "▶ WATCH AD TO REVIVE"
+        }
+        canvas.drawText(
+            reviveLabel,
+            engine.reviveWatchAdRect.centerX() + 14f * density,
+            engine.reviveWatchAdRect.centerY() + 4.5f * density,
+            textPaint
+        )
+
+        // Smaller END RUN button underneath
+        val endW = min(btnW * 0.56f, 164f * density)
+        val endH = 36f * density
+        val endTop = engine.reviveWatchAdRect.bottom + 14f * density
+        engine.reviveEndRunRect.set(cx - endW * 0.5f, endTop, cx + endW * 0.5f, endTop + endH)
+        fillPaint.color = Color.argb(180, 22, 30, 48)
+        canvas.drawRoundRect(engine.reviveEndRunRect, 10f * density, 10f * density, fillPaint)
+        strokePaint.color = Color.argb(115, 148, 163, 184)
+        strokePaint.strokeWidth = 1.1f * density
+        canvas.drawRoundRect(engine.reviveEndRunRect, 10f * density, 10f * density, strokePaint)
+
+        monoPaint.textAlign = Paint.Align.CENTER
+        monoPaint.textSize = 10.5f * density
+        monoPaint.color = Color.rgb(203, 213, 225)
+        canvas.drawText("END RUN", engine.reviveEndRunRect.centerX(), engine.reviveEndRunRect.centerY() + 3.6f * density, monoPaint)
     }
 
     private fun drawGameOverOverlay(canvas: Canvas, w: Float, h: Float) {
