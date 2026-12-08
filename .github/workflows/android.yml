@@ -18,13 +18,11 @@ jobs:
           java-version: '17'
           distribution: 'temurin'
 
-      - name: Accept Android SDK Licenses
-        run: yes | $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager --licenses || true
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
 
       - name: Build Unsigned Release APK and AAB
-        run: |
-          chmod +x gradlew
-          ./gradlew assembleRelease bundleRelease
+        run: gradle assembleRelease bundleRelease
 
       - name: Sign Release APK
         uses: r0adkll/sign-android-release@v1
