@@ -1180,13 +1180,18 @@ class LoopEngine(
     }
 
     fun requestSupplyDropFromArmory() {
-        monetizationHost.requestRewardedAction(RewardedActionType.FREE_COINS_150) {
-            creditPurchasedCoins(150)
-            shopScreen.triggerSupplyDropRewardFX(150)
-            soundManager.playFeverFanfare()
-            hapticManager.vibrateLoopClosure()
-            showToast("+150 Supply Drop Coins!")
-        }
+        monetizationHost.requestRewardedAction(
+            actionType = RewardedActionType.FREE_COINS_150,
+            onGranted = {
+                synchronized(lock) {
+                    creditPurchasedCoins(150)
+                    shopScreen.triggerSupplyDropRewardFX(150)
+                    soundManager.playFeverFanfare()
+                    hapticManager.vibrateLoopClosure()
+                    showToast("+150 Supply Drop Coins!")
+                }
+            }
+        )
     }
 
     fun handleTrailPurchaseOrEquip(trail: TrailGlow): Boolean {
