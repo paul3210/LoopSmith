@@ -936,7 +936,7 @@ export const ShopScreen: React.FC<ShopScreenProps> = ({
         )}
 
         {activeTab === 'VIP_DROPS' && (
-          <div className="grid grid-rows-[1.24fr_0.76fr] gap-2.5 h-full">
+          <div className="grid grid-rows-[1.28fr_0.72fr] gap-2.5 h-full">
             {/* TOP HERO CARD: Ad-Free VIP Pass (#1E170A to #2B1F0A metallic gold) */}
             <div className="relative overflow-hidden flex flex-col justify-between rounded-2xl border-2 border-[#FFB800] bg-gradient-to-b from-[#1E170A] to-[#2B1F0A] p-3.5 shadow-[0_0_26px_rgba(255,184,0,0.22),inset_0_1px_0_rgba(255,214,90,0.3)]">
               <div className="pointer-events-none absolute inset-y-0 w-1/2 bg-gradient-to-r from-transparent via-[#FFB800]/25 to-transparent animate-armory-shimmer" />
@@ -967,17 +967,18 @@ export const ShopScreen: React.FC<ShopScreenProps> = ({
                 </span>
               </div>
 
-              <div className="relative z-10 space-y-2 my-1">
+              <div className="relative z-10 space-y-1.5 my-0.5">
                 {[
-                  { Icon: Ban, label: 'No Interstitial Ads' },
-                  { Icon: Zap, label: '2x Fever Charge' },
-                  { Icon: Star, label: 'Exclusive Gold Star Trail' },
+                  { Icon: Ban, label: 'Zero Forced Interstitial Ads' },
+                  { Icon: Sparkles, label: 'EMP Pulse (2x Tap Shockwave) + Reflex Slow-Mo' },
+                  { Icon: Star, label: 'Orbiting Cyber Drone + Gold Star Trail' },
+                  { Icon: Zap, label: '2x Fever Charge & 3x Fever Coin Magnet' },
                 ].map(({ Icon, label }) => (
-                  <div key={label} className="flex items-center gap-2.5 text-xs font-semibold text-slate-100">
-                    <span className="w-6 h-6 rounded-lg bg-[#FFB800]/16 border border-[#FFB800]/55 flex items-center justify-center text-[#FFB800] shrink-0">
-                      <Icon className="w-3.5 h-3.5" />
+                  <div key={label} className="flex items-center gap-2 text-[11px] font-semibold text-slate-100 leading-tight">
+                    <span className="w-5 h-5 rounded-md bg-[#FFB800]/16 border border-[#FFB800]/55 flex items-center justify-center text-[#FFB800] shrink-0">
+                      <Icon className="w-3 h-3" />
                     </span>
-                    <span>{label}</span>
+                    <span className="truncate">{label}</span>
                   </div>
                 ))}
               </div>
@@ -1038,13 +1039,13 @@ export const ShopScreen: React.FC<ShopScreenProps> = ({
                       +150 COINS
                     </div>
                     <div className="mt-1 text-[10px] text-slate-300">
-                      {isVip ? 'VIP Instant Cache · 0s wait' : 'Opt-in Rewarded Ad Drop'}
+                      Opt-in Rewarded Ad Drop
                     </div>
                   </div>
                 </div>
 
                 <span className="px-2 py-0.5 rounded-full border border-[#00F0FF]/60 bg-[#00F0FF]/15 text-[#00F0FF] font-mono text-[8.5px] font-bold tracking-wider shrink-0 self-start">
-                  {isVip ? 'VIP 0s' : 'WATCH AD'}
+                  WATCH AD
                 </span>
               </div>
 
@@ -1053,7 +1054,7 @@ export const ShopScreen: React.FC<ShopScreenProps> = ({
                 onClick={handleSupplyClick}
                 className="w-full h-10 rounded-xl bg-gradient-to-b from-[#66F6FF] to-[#00F0FF] border-b-[3px] border-[#008C96] text-[#090C14] font-mono text-xs font-extrabold tracking-wider shadow-[0_0_18px_rgba(0,240,255,0.42)] animate-pulse transition-transform active:translate-y-0.5"
               >
-                {isVip ? 'CLAIM +150 C · 0s' : 'CLAIM +150 C'}
+                CLAIM +150 C
               </button>
             </div>
           </div>

@@ -11,6 +11,7 @@ import kotlin.math.cos
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.sin
+import kotlin.math.sqrt
 import kotlin.random.Random
 
 enum class EngineState {
@@ -284,6 +285,22 @@ class LoopEngine(
     private var pendingBreachReason: String = "HAZARD COLLISION"
     private var breachPoint: Point2D? = null
 
+    // VIP Elite Ability Suite states
+    var empUsedThisRun: Boolean = false
+        private set
+    private var lastArenaTapMs: Long = 0L
+    private var lastArenaTapPt: Point2D = Point2D(0f, 0f)
+    var slowMoTimer: Float = 0f
+        private set
+    private var slowMoCooldown: Float = 0f
+    var dronePos: Point2D = Point2D(0f, 0f)
+        private set
+    var droneAngle: Float = 0f
+        private set
+    var droneInitialized: Boolean = false
+        private set
+    private var dronePulseCooldown: Float = 2.6f
+
     // Tempo wave cycle: 45s escalating hazards + 15s hazard-free Gold Rush
     var waveNumber: Int = 1
         private set
@@ -476,6 +493,10 @@ class LoopEngine(
         feverTimeRemaining = 0f
         combo = 1
         shieldCharges = 0
+        empUsedThisRun = false
+        slowMoTimer = 0f
+        slowMoCooldown = 0f
+        droneInitialized = false
 
         if (width > 0f && height > 0f) {
             repeat(7) { spawnStandardOrBonusNode() }
@@ -500,6 +521,18 @@ class LoopEngine(
         isWaitingForReviveAd = false
         reviveInvulnTimer = 0f
         breachPoint = null
+
+        empUsedThisRun = false
+        lastArenaTapMs = 0L
+        slowMoTimer = 0f
+        slowMoCooldown = 0f
+        dronePulseCooldown = 2.6f
+        if (width > 0f && height > 0f) {
+            dronePos = Point2D(width * 0.5f, height * 0.52f)
+            droneInitialized = true
+        } else {
+            droneInitialized = false
+        }
 
         mythicActiveThisRun = mythicArmedForNextRun
         mythicArmedForNextRun = false
@@ -712,15 +745,30 @@ class LoopEngine(
             if (reviveInvulnTimer > 0f) {
                 reviveInvulnTimer = max(0f, reviveInvulnTimer - dt)
             }
+            if (slowMoCooldown > 0f) {
+                slowMoCooldown = max(0f, slowMoCooldown - dt)
+            }
+            if (slowMoTimer > 0f) {
+                slowMoTimer = max(0f, slowMoTimer - dt)
+            }
 
             if (hitStopTimer > 0f) {
                 hitStopTimer = max(0f, hitStopTimer - dt)
                 return
             }
 
+            if (!isTutorialActive && isVip()) {
+                updateVipCyberDrone(dt)
+                if (isDrawing && lassoPath.size >= 2 && slowMoTimer <= 0f && slowMoCooldown <= 0f && reviveInvulnTimer <= 0f) {
+                    checkVipReflexSlowMo()
+                }
+            }
+
+            val simDt = if (slowMoTimer > 0f && isVip()) dt * 0.36f else dt
+
             if (!isTutorialActive) {
                 if (combo > 1) {
-                    comboTimer -= dt
+                    comboTimer -= simDt
                     if (comboTimer <= 0f) {
                         combo = 1
                         comboTimer = 0f
@@ -728,11 +776,11 @@ class LoopEngine(
                 }
 
                 if (feverTimeRemaining > 0f) {
-                    feverTimeRemaining = max(0f, feverTimeRemaining - dt)
+                    feverTimeRemaining = max(0f, feverTimeRemaining - simDt)
                     feverProgress = (feverTimeRemaining / feverDurationSec).coerceIn(0f, 1f)
                 }
 
-                cycleElapsedSec += dt
+                cycleElapsedSec += simDt
                 if (cycleElapsedSec >= FULL_CYCLE_SEC) {
                     cycleElapsedSec -= FULL_CYCLE_SEC
                     waveNumber += 1
@@ -771,7 +819,7 @@ class LoopEngine(
                 val hazardCount = nodes.size - nonHazardCount
                 val maxNonHazards = 16
 
-                nodeSpawnTimer -= dt
+                nodeSpawnTimer -= simDt
                 if (nodeSpawnTimer <= 0f && nonHazardCount < maxNonHazards) {
                     spawnStandardOrBonusNode()
                     nodeSpawnTimer = if (currentWave == TempoWave.GOLD_RUSH) {
@@ -789,7 +837,7 @@ class LoopEngine(
                         waveNumber == 4 -> 7
                         else -> min(12, 5 + waveNumber)
                     }
-                    hazardSpawnTimer -= dt
+                    hazardSpawnTimer -= simDt
                     if (hazardSpawnTimer <= 0f && hazardCount < hazardCap) {
                         spawnHazardNode()
                         hazardSpawnTimer = when {
@@ -808,9 +856,9 @@ class LoopEngine(
                         1f - upgradeLevels[ArmoryUpgrade.SHIELD_MATRIX.ordinal] * 0.08f
                     )
                     val fillRate = (0.014f + excess * 0.011f) * shieldFactor
-                    overloadProgress = (overloadProgress + fillRate * dt).coerceAtMost(1f)
+                    overloadProgress = (overloadProgress + fillRate * simDt).coerceAtMost(1f)
                 } else {
-                    overloadProgress = max(0f, overloadProgress - 0.025f * dt)
+                    overloadProgress = max(0f, overloadProgress - 0.025f * simDt)
                 }
 
                 if (overloadProgress >= 1f) {
@@ -826,7 +874,7 @@ class LoopEngine(
             } else {
                 1f + (waveNumber - 1) * 0.12f
             }
-            stepNodePhysics(dt, speedScale = speedScale, freezeHazards = isTutorialActive, isHomeShowcase = false)
+            stepNodePhysics(simDt, speedScale = speedScale, freezeHazards = isTutorialActive, isHomeShowcase = false)
 
             if (isDrawing && lassoPath.isNotEmpty()) {
                 checkActiveLassoHazards()
@@ -928,6 +976,19 @@ class LoopEngine(
                 node.pos.x += node.vel.x * dt * speedScale
                 node.pos.y += node.vel.y * dt * speedScale
                 node.rotation = (node.rotation + 75f * dt) % 360f
+
+                // VIP Fever Overdrive: pull all active GOLD coins smoothly toward player's trail/cursor
+                if (!isHomeShowcase && isVip() && feverTimeRemaining > 0f && node.type == NodeType.GOLD) {
+                    val target = trailTip ?: if (droneInitialized) dronePos else Point2D(width * 0.5f, height * 0.5f)
+                    val dx = target.x - node.pos.x
+                    val dy = target.y - node.pos.y
+                    val dist = sqrt(dx * dx + dy * dy)
+                    if (dist > 6f * density) {
+                        val magnetPull = 195f * density
+                        node.pos.x += (dx / dist) * magnetPull * dt
+                        node.pos.y += (dy / dist) * magnetPull * dt
+                    }
+                }
             }
 
             if (node.pos.x < marginX + node.radius) {
@@ -1006,6 +1067,20 @@ class LoopEngine(
                 isTutorialActive = false
                 hasSeenTutorial = true
                 prefs.edit().putBoolean(KEY_HAS_SEEN_TUTORIAL, true).apply()
+            } else if (isVip() && !empUsedThisRun) {
+                // VIP EMP Pulse (Active Ability): double-tap arena once per run
+                val nowMs = System.currentTimeMillis()
+                val tapPt = Point2D(x, y)
+                val maxTapDist = 48f * density
+                if (nowMs - lastArenaTapMs in 40L..320L &&
+                    lastArenaTapPt.distanceSqTo(tapPt) <= maxTapDist * maxTapDist
+                ) {
+                    triggerVipEmpPulse(tapPt)
+                    lastArenaTapMs = 0L
+                } else {
+                    lastArenaTapMs = nowMs
+                    lastArenaTapPt = tapPt
+                }
             }
 
             isDrawing = true
@@ -1475,6 +1550,271 @@ class LoopEngine(
         return false
     }
 
+    private fun triggerVipEmpPulse(center: Point2D) {
+        empUsedThisRun = true
+        val blastRadius = 185f * density
+        val blastRadiusSq = blastRadius * blastRadius
+        val pullRadius = 260f * density
+        val pullRadiusSq = pullRadius * pullRadius
+
+        shockwaves.add(
+            ShockwaveFX(
+                x = center.x,
+                y = center.y,
+                radius = 12f * density,
+                maxRadius = blastRadius,
+                color = Color.rgb(255, 184, 0),
+                life = 0.48f,
+                maxLife = 0.48f
+            )
+        )
+        shockwaves.add(
+            ShockwaveFX(
+                x = center.x,
+                y = center.y,
+                radius = 8f * density,
+                maxRadius = blastRadius * 0.74f,
+                color = Color.rgb(0, 240, 255),
+                life = 0.36f,
+                maxLife = 0.36f
+            )
+        )
+        spawnBurst(center.x, center.y, Color.rgb(255, 184, 0), 22)
+        spawnBurst(center.x, center.y, Color.rgb(0, 240, 255), 14)
+
+        var destroyedHazards = 0
+        for (i in nodes.size - 1 downTo 0) {
+            val node = nodes[i]
+            val distSq = node.pos.distanceSqTo(center)
+            if (node.type == NodeType.RED_HAZARD && distSq <= blastRadiusSq) {
+                nodes.removeAt(i)
+                destroyedHazards++
+                score += 120 * combo
+                spawnBurst(node.pos.x, node.pos.y, Color.rgb(255, 59, 92), 18)
+                spawnBurst(node.pos.x, node.pos.y, Color.rgb(255, 184, 0), 8)
+                zapArcs.add(
+                    ZapArcFX(
+                        x1 = center.x,
+                        y1 = center.y,
+                        x2 = node.pos.x,
+                        y2 = node.pos.y,
+                        color = Color.rgb(255, 184, 0),
+                        life = 0.32f,
+                        maxLife = 0.32f
+                    )
+                )
+            } else if (node.type != NodeType.RED_HAZARD && distSq <= pullRadiusSq) {
+                val dist = sqrt(distSq)
+                if (dist > 22f * density) {
+                    val nx = (center.x - node.pos.x) / dist
+                    val ny = (center.y - node.pos.y) / dist
+                    val pullStep = min(dist - 22f * density, dist * 0.56f)
+                    node.pos.x += nx * pullStep
+                    node.pos.y += ny * pullStep
+                    val spd = sqrt(node.vel.x * node.vel.x + node.vel.y * node.vel.y).coerceAtLeast(36f * density)
+                    node.vel.x = nx * spd * 0.7f
+                    node.vel.y = ny * spd * 0.7f
+                }
+            }
+        }
+
+        if (score > highScore) {
+            highScore = score
+            prefs.edit().putInt(KEY_HIGH_SCORE, highScore).apply()
+        }
+
+        shakeAmplitude = 12f * density
+        hitStopTimer = 0.032f
+        soundManager.playFeverFanfare()
+        hapticManager.vibrateLoopClosure()
+
+        val calloutText = if (destroyedHazards > 0) {
+            "EMP PULSE · $destroyedHazards CLEARED!"
+        } else {
+            "EMP PULSE!"
+        }
+        callouts.add(
+            FloatingCallout(
+                text = calloutText,
+                x = center.x.coerceIn(72f * density, max(72f * density, width - 72f * density)),
+                y = (center.y - 24f * density).coerceAtLeast(80f * density),
+                vy = -38f * density,
+                color = Color.rgb(255, 184, 0),
+                life = 1.05f,
+                maxLife = 1.05f,
+                scale = 1.24f
+            )
+        )
+    }
+
+    private fun updateVipCyberDrone(dt: Float) {
+        if (width <= 0f || height <= 0f) return
+        val anchor = if (isDrawing && lassoPath.isNotEmpty()) {
+            lassoPath.last()
+        } else if (droneInitialized) {
+            Point2D(width * 0.5f, height * 0.52f)
+        } else {
+            Point2D(width * 0.5f, height * 0.52f)
+        }
+
+        droneAngle = (droneAngle + 2.85f * dt) % (2f * PI.toFloat())
+        val orbitR = if (isDrawing && lassoPath.isNotEmpty()) 44f * density else 68f * density
+        val targetX = (anchor.x + cos(droneAngle) * orbitR).coerceIn(22f * density, width - 22f * density)
+        val targetY = (anchor.y + sin(droneAngle) * orbitR).coerceIn(82f * density, height - 30f * density)
+
+        if (!droneInitialized) {
+            dronePos = Point2D(targetX, targetY)
+            droneInitialized = true
+        } else {
+            val follow = min(1f, dt * 8.5f)
+            dronePos.x += (targetX - dronePos.x) * follow
+            dronePos.y += (targetY - dronePos.y) * follow
+        }
+
+        // Automatically collect GOLD coins the drone touches
+        val coinSurgeLvl = upgradeLevels[ArmoryUpgrade.COIN_SURGE.ordinal]
+        val comboMultLvl = upgradeLevels[ArmoryUpgrade.COMBO_MULTIPLIER.ordinal]
+        val feverMult = if (feverTimeRemaining > 0f) 2 else 1
+        val mythicScoreMult = if (mythicActiveThisRun) 1.5f else 1f
+        val upgradeScoreMult = 1f + comboMultLvl * 0.10f
+        val vipFeverCoinMult = if (feverTimeRemaining > 0f) 3f else 1f
+        val upgradeCoinMult = 1f + coinSurgeLvl * 0.15f
+
+        for (i in nodes.size - 1 downTo 0) {
+            val node = nodes[i]
+            if (node.type != NodeType.GOLD) continue
+            val collectR = node.hitRadius + 14f * density
+            if (dronePos.distanceSqTo(node.pos) <= collectR * collectR) {
+                nodes.removeAt(i)
+                val pts = (node.type.basePoints * combo * feverMult * mythicScoreMult * upgradeScoreMult).toInt()
+                val coinsEarned = ceil(1f * 1.25f * vipFeverCoinMult * upgradeCoinMult).toInt().coerceAtLeast(1)
+                score += pts
+                runCoins += coinsEarned
+                if (score > highScore) {
+                    highScore = score
+                    prefs.edit().putInt(KEY_HIGH_SCORE, highScore).apply()
+                }
+                spawnBurst(node.pos.x, node.pos.y, Color.rgb(255, 184, 0), 12)
+                callouts.add(
+                    FloatingCallout(
+                        text = "+${coinsEarned}C DRONE",
+                        x = node.pos.x,
+                        y = node.pos.y - 12f * density,
+                        vy = -40f * density,
+                        color = Color.rgb(255, 184, 0),
+                        life = 0.78f,
+                        maxLife = 0.78f,
+                        scale = 0.96f
+                    )
+                )
+                soundManager.playGrazeTick(combo)
+                hapticManager.vibrateGraze()
+            }
+        }
+
+        // Fire miniature pulse every few seconds to vaporize nearby small hazards
+        dronePulseCooldown -= dt
+        if (dronePulseCooldown <= 0f) {
+            val pulseRangeSq = (86f * density) * (86f * density)
+            var bestIdx = -1
+            var bestDistSq = Float.MAX_VALUE
+            for (i in nodes.indices) {
+                val n = nodes[i]
+                if (n.type != NodeType.RED_HAZARD || n.spawnGraceTimer > 0f) continue
+                val dSq = dronePos.distanceSqTo(n.pos)
+                if (dSq <= pulseRangeSq && dSq < bestDistSq) {
+                    bestDistSq = dSq
+                    bestIdx = i
+                }
+            }
+            if (bestIdx >= 0) {
+                val target = nodes.removeAt(bestIdx)
+                score += 100 * combo
+                if (score > highScore) {
+                    highScore = score
+                    prefs.edit().putInt(KEY_HIGH_SCORE, highScore).apply()
+                }
+                zapArcs.add(
+                    ZapArcFX(
+                        x1 = dronePos.x,
+                        y1 = dronePos.y,
+                        x2 = target.pos.x,
+                        y2 = target.pos.y,
+                        color = Color.rgb(0, 240, 255),
+                        life = 0.28f,
+                        maxLife = 0.28f
+                    )
+                )
+                shockwaves.add(
+                    ShockwaveFX(
+                        x = target.pos.x,
+                        y = target.pos.y,
+                        radius = 4f * density,
+                        maxRadius = 38f * density,
+                        color = Color.rgb(255, 184, 0),
+                        life = 0.28f,
+                        maxLife = 0.28f
+                    )
+                )
+                spawnBurst(target.pos.x, target.pos.y, Color.rgb(255, 59, 92), 14)
+                callouts.add(
+                    FloatingCallout(
+                        text = "DRONE ZAP!",
+                        x = target.pos.x,
+                        y = target.pos.y - 10f * density,
+                        vy = -34f * density,
+                        color = Color.rgb(0, 240, 255),
+                        life = 0.72f,
+                        maxLife = 0.72f,
+                        scale = 0.92f
+                    )
+                )
+                soundManager.playGrazeTick(combo + 2)
+                hapticManager.vibrateGraze()
+                dronePulseCooldown = 4.2f
+            } else {
+                dronePulseCooldown = 0.25f
+            }
+        }
+    }
+
+    private fun checkVipReflexSlowMo() {
+        val lastIdx = lassoPath.lastIndex
+        if (lastIdx < 1) return
+        val startCheck = max(0, lastIdx - 12)
+        val extraDanger = 28f * density
+
+        for (node in nodes) {
+            if (node.type != NodeType.RED_HAZARD || node.spawnGraceTimer > 0f) continue
+            val pulseMult = if (node.pulseActiveTimer > 0f) 1.55f else 1f
+            val threshold = node.radius * pulseMult + extraDanger
+            val thresholdSq = threshold * threshold
+
+            for (i in startCheck until lastIdx) {
+                val distSq = pointToSegmentDistanceSq(node.pos, lassoPath[i], lassoPath[i + 1])
+                if (distSq <= thresholdSq) {
+                    slowMoTimer = 0.50f
+                    slowMoCooldown = 6.0f
+                    callouts.add(
+                        FloatingCallout(
+                            text = "REFLEX SLOW-MO",
+                            x = width * 0.5f,
+                            y = height * 0.28f,
+                            vy = -24f * density,
+                            color = Color.rgb(0, 240, 255),
+                            life = 0.75f,
+                            maxLife = 0.75f,
+                            scale = 1.08f
+                        )
+                    )
+                    soundManager.playGrazeTick(combo + 1)
+                    hapticManager.vibrateGraze()
+                    return
+                }
+            }
+        }
+    }
+
     private fun resolveClosedLoop(polygon: List<Point2D>) {
         val centroid = computeCentroid(polygon)
         val trailColor = getComboTrailColor()
@@ -1568,6 +1908,7 @@ class LoopEngine(
         val mythicScoreMult = if (mythicActiveThisRun) 1.5f else 1f
         val upgradeScoreMult = 1f + comboMultLvl * 0.10f
         val vipCoinMultiplier = if (monetizationManager.isVip()) 1.25f else 1f
+        val vipFeverCoinMult = if (monetizationManager.isVip() && feverTimeRemaining > 0f) 3f else 1f
         val upgradeCoinMult = 1f + coinSurgeLvl * 0.15f
 
         var rawPoints = 0
@@ -1592,7 +1933,7 @@ class LoopEngine(
         }
         val rawCoinDrops = goldCount + comboCoinBase
         val coinsEarned = if (rawCoinDrops > 0) {
-            ceil(rawCoinDrops * vipCoinMultiplier * upgradeCoinMult).toInt().coerceAtLeast(1)
+            ceil(rawCoinDrops * vipCoinMultiplier * vipFeverCoinMult * upgradeCoinMult).toInt().coerceAtLeast(1)
         } else {
             0
         }
@@ -1684,7 +2025,8 @@ class LoopEngine(
         feverProgress = (feverProgress + scaledDelta).coerceAtMost(1f)
         if (feverProgress >= 1f) {
             feverTimeRemaining = feverDurationSec
-            convertHazardsToGold(announce = "FEVER MODE · 8s")
+            val announce = if (isVip()) "FEVER OVERDRIVE · 3x COINS" else "FEVER MODE · 8s"
+            convertHazardsToGold(announce = announce)
             soundManager.playFeverFanfare()
             shakeAmplitude = 10f * density
         }

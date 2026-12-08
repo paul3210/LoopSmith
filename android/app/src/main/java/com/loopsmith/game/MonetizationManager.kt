@@ -258,7 +258,6 @@ class MonetizationManager(
     fun isRewardedActionAvailable(
         actionType: RewardedActionType = RewardedActionType.FREE_COINS_150
     ): Boolean {
-        if (isVip()) return true
         val adReady = when (actionType) {
             RewardedActionType.REVIVE -> reviveRewardedAd != null
             RewardedActionType.FREE_COINS_150,
@@ -340,12 +339,6 @@ class MonetizationManager(
         onGranted: () -> Unit,
         onUnavailable: (String) -> Unit
     ) {
-        // Lifetime VIP & active 24-Hour VIP Trial skip rewarded ad waits for gameplay/drop perks
-        if (isVip()) {
-            onGranted()
-            return
-        }
-
         if (!isOnline()) {
             onUnavailable("Offline: internet required for rewarded ad")
             return
@@ -681,8 +674,7 @@ class MonetizationManager(
             prefs.edit().putBoolean(KEY_IS_VIP, unlocked).apply()
         }
         if (unlocked) {
-            reviveRewardedAd = null
-            supplyDropRewardedAd = null
+            // VIP removes forced between-run interstitials; opt-in rewarded ads remain active
             interstitialAd = null
         }
     }
@@ -705,7 +697,7 @@ class MonetizationManager(
     }
 
     private fun preloadReviveRewardedAdIfNeeded() {
-        if (isVip() || isLoadingReviveRewarded || reviveRewardedAd != null || !isOnline()) return
+        if (isLoadingReviveRewarded || reviveRewardedAd != null || !isOnline()) return
         isLoadingReviveRewarded = true
 
         val request = AdRequest.Builder().build()
@@ -730,7 +722,7 @@ class MonetizationManager(
     }
 
     private fun preloadSupplyDropRewardedAdIfNeeded() {
-        if (isVip() || isLoadingSupplyDropRewarded || supplyDropRewardedAd != null || !isOnline()) return
+        if (isLoadingSupplyDropRewarded || supplyDropRewardedAd != null || !isOnline()) return
         isLoadingSupplyDropRewarded = true
 
         val request = AdRequest.Builder().build()

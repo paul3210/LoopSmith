@@ -2061,7 +2061,7 @@ export const LoopSmithCanvas: React.FC = () => {
                       {Math.max(0, Math.ceil(hud.reviveCountdown))}s
                     </span>
                   </span>
-                  <span>{isVip ? '▶ VIP REVIVE (0s)' : '▶ WATCH AD TO REVIVE'}</span>
+                  <span>▶ WATCH AD TO REVIVE</span>
                 </button>
 
                 <button

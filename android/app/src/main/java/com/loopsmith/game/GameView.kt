@@ -8,6 +8,7 @@ import android.graphics.DashPathEffect
 import android.graphics.LinearGradient
 import android.graphics.Paint
 import android.graphics.Path
+import android.graphics.RadialGradient
 import android.graphics.RectF
 import android.graphics.Shader
 import android.graphics.Typeface
@@ -219,6 +220,9 @@ class GameView(
         drawShockwaves(canvas)
         drawZapArcs(canvas)
         drawNodes(canvas)
+        if (engine.state == EngineState.PLAYING && !engine.isTutorialActive && engine.isVip() && engine.droneInitialized) {
+            drawVipCyberDrone(canvas)
+        }
 
         if (engine.state == EngineState.PLAYING && engine.tutorialOverlayAlpha > 0.01f) {
             drawTutorialGhostOverlay(canvas, w)
@@ -229,6 +233,10 @@ class GameView(
         drawCallouts(canvas)
 
         canvas.restore()
+
+        if (engine.state == EngineState.PLAYING && engine.isVip() && engine.slowMoTimer > 0f) {
+            drawSlowMoVignette(canvas, w, h)
+        }
 
         if (engine.state != EngineState.HOME) {
             drawBottomLeftEnergyBar(canvas, h)
@@ -249,6 +257,29 @@ class GameView(
     }
 
     private fun drawArenaGrid(canvas: Canvas, w: Float, h: Float) {
+        val vipHyperGold = engine.state == EngineState.PLAYING &&
+            engine.isVip() &&
+            engine.feverTimeRemaining > 0f
+
+        if (vipHyperGold) {
+            val pulse = (0.72f + 0.28f * sin(engine.timeSec * 8f))
+            gridPaint.color = Color.argb((44 * pulse).toInt(), 255, 184, 0)
+            outerFramePaint.color = Color.argb((165 * pulse).toInt(), 255, 184, 0)
+            fillPaint.shader = RadialGradient(
+                w * 0.5f,
+                h * 0.5f,
+                max(w, h) * 0.65f,
+                Color.argb((26 * pulse).toInt(), 255, 184, 0),
+                Color.TRANSPARENT,
+                Shader.TileMode.CLAMP
+            )
+            canvas.drawRect(0f, 0f, w, h, fillPaint)
+            fillPaint.shader = null
+        } else {
+            gridPaint.color = Color.argb(26, 0, 240, 255)
+            outerFramePaint.color = Color.argb(56, 0, 240, 255)
+        }
+
         val colStep = w / 6f
         val rowStep = h / 11f
         val driftX = (engine.timeSec * 8f * density) % colStep
@@ -267,6 +298,65 @@ class GameView(
 
         // Subtle 1px full-bleed outer border frame
         canvas.drawRect(0.5f, 0.5f, w - 0.5f, h - 0.5f, outerFramePaint)
+    }
+
+    private fun drawVipCyberDrone(canvas: Canvas) {
+        val dx = engine.dronePos.x
+        val dy = engine.dronePos.y
+        val pulse = 0.85f + 0.15f * sin(engine.timeSec * 9f)
+        val haloR = 16f * density * pulse
+
+        fillPaint.shader = RadialGradient(
+            dx,
+            dy,
+            haloR,
+            intArrayOf(withAlpha(goldColor, 145), withAlpha(cyanColor, 65), Color.TRANSPARENT),
+            floatArrayOf(0f, 0.55f, 1f),
+            Shader.TileMode.CLAMP
+        )
+        canvas.drawCircle(dx, dy, haloR, fillPaint)
+        fillPaint.shader = null
+
+        canvas.save()
+        canvas.translate(dx, dy)
+        canvas.rotate((engine.timeSec * 150f) % 360f)
+
+        strokePaint.color = withAlpha(cyanColor, 225)
+        strokePaint.strokeWidth = 1.6f * density
+        val ringR = 8.8f * density
+        reusableRect.set(-ringR, -ringR, ringR, ringR)
+        canvas.drawArc(reusableRect, 15f, 110f, false, strokePaint)
+        canvas.drawArc(reusableRect, 195f, 110f, false, strokePaint)
+
+        fillPaint.color = goldColor
+        drawPolygon(canvas, 4, 5.2f * density, fillPaint)
+
+        fillPaint.color = Color.WHITE
+        canvas.drawCircle(0f, 0f, 2.2f * density, fillPaint)
+        canvas.restore()
+    }
+
+    private fun drawSlowMoVignette(canvas: Canvas, w: Float, h: Float) {
+        val fade = (engine.slowMoTimer / 0.50f).coerceIn(0f, 1f)
+        val outerR = max(w, h) * 0.72f
+        fillPaint.shader = RadialGradient(
+            w * 0.5f,
+            h * 0.5f,
+            outerR,
+            intArrayOf(
+                Color.TRANSPARENT,
+                withAlpha(cyanColor, (22 * fade).toInt()),
+                withAlpha(goldColor, (64 * fade).toInt())
+            ),
+            floatArrayOf(0.52f, 0.84f, 1f),
+            Shader.TileMode.CLAMP
+        )
+        canvas.drawRect(0f, 0f, w, h, fillPaint)
+        fillPaint.shader = null
+
+        strokePaint.color = withAlpha(cyanColor, (150 * fade).toInt())
+        strokePaint.strokeWidth = 2.5f * density
+        canvas.drawRect(1.5f, 1.5f, w - 1.5f, h - 1.5f, strokePaint)
     }
 
     private fun drawBottomLeftEnergyBar(canvas: Canvas, h: Float) {
@@ -796,11 +886,32 @@ class GameView(
         monoPaint.textSize = 9.2f * density
         monoPaint.color = if (engine.feverTimeRemaining > 0f) goldColor else Color.argb(185, 226, 232, 240)
         val feverLabel = if (engine.feverTimeRemaining > 0f) {
-            String.format(Locale.US, "FEVER %.1fs · 2x", engine.feverTimeRemaining)
+            if (engine.isVip()) {
+                String.format(Locale.US, "OVERDRIVE %.1fs · 3xC", engine.feverTimeRemaining)
+            } else {
+                String.format(Locale.US, "FEVER %.1fs · 2x", engine.feverTimeRemaining)
+            }
         } else {
             "FEVER ${(feverRatio * 100).toInt()}% · x${engine.combo}"
         }
         canvas.drawText(feverLabel, cx, barTop + 16f * density, monoPaint)
+
+        if (engine.state == EngineState.PLAYING && !engine.isTutorialActive && engine.isVip() && !engine.empUsedThisRun) {
+            val badgeText = "EMP READY [2x TAP]"
+            val pulse = 0.78f + 0.22f * sin(engine.timeSec * 5.2f)
+            monoPaint.textSize = 8.2f * density
+            val badgeW = monoPaint.measureText(badgeText) + 14f * density
+            val badgeH = 15f * density
+            val badgeTop = barTop + 21f * density
+            reusableRect.set(cx - badgeW * 0.5f, badgeTop, cx + badgeW * 0.5f, badgeTop + badgeH)
+            fillPaint.color = Color.argb(190, 24, 19, 10)
+            canvas.drawRoundRect(reusableRect, badgeH * 0.5f, badgeH * 0.5f, fillPaint)
+            strokePaint.color = withAlpha(goldColor, (195 * pulse).toInt())
+            strokePaint.strokeWidth = 1f * density
+            canvas.drawRoundRect(reusableRect, badgeH * 0.5f, badgeH * 0.5f, strokePaint)
+            monoPaint.color = withAlpha(goldColor, (245 * pulse).toInt())
+            canvas.drawText(badgeText, cx, badgeTop + 10.6f * density, monoPaint)
+        }
 
         // Top-right: Compact pill buttons with thin borders for SHOP (#FFB800) & SFX (#00F0FF)
         val pillH = 26f * density
@@ -957,7 +1068,6 @@ class GameView(
         textPaint.color = bgColor
         val reviveLabel = when {
             engine.isWaitingForReviveAd -> "LOADING REVIVE..."
-            engine.isVip() -> "▶ VIP REVIVE (0s)"
             else -> "▶ WATCH AD TO REVIVE"
         }
         canvas.drawText(
@@ -990,7 +1100,6 @@ class GameView(
 
         val cx = w * 0.5f
         val online = engine.isOnline()
-        val vip = engine.isVip()
         val rewardEnabled = engine.isRewardedAvailable()
         val reviveRewardEnabled = engine.isRewardedAvailable(RewardedActionType.REVIVE)
 
@@ -1027,7 +1136,6 @@ class GameView(
         if (!engine.reviveUsedThisRun) {
             engine.reviveAdRect.set(cx - btnW * 0.5f, y, cx + btnW * 0.5f, y + btnH)
             val reviveLabel = when {
-                vip -> "VIP INSTANT REVIVE"
                 !online -> "REVIVE (OFFLINE)"
                 !reviveRewardEnabled -> "REVIVE (AD LOADING)"
                 else -> "FIRST-DEATH REVIVE (AD)"
@@ -1049,7 +1157,6 @@ class GameView(
         if (!engine.coinsDoubledThisRun && engine.runCoins > 0) {
             engine.doubleCoinsAdRect.set(cx - btnW * 0.5f, y, cx + btnW * 0.5f, y + 42f * density)
             val dblLabel = when {
-                vip -> "VIP 2X COINS (+${engine.runCoins})"
                 !online -> "2X COINS (OFFLINE)"
                 !rewardEnabled -> "2X COINS (AD LOADING)"
                 else -> "2X RUN COINS (AD)"
@@ -1070,7 +1177,6 @@ class GameView(
         if (!engine.mythicArmedForNextRun) {
             engine.mythicUpgradeGameOverRect.set(cx - btnW * 0.5f, y, cx + btnW * 0.5f, y + 42f * density)
             val mythicLabel = when {
-                vip -> "VIP MYTHIC BOOST (NEXT RUN)"
                 !online -> "MYTHIC BOOST (OFFLINE)"
                 !rewardEnabled -> "MYTHIC BOOST (AD LOADING)"
                 else -> "MYTHIC BOOST 1.5X (AD)"

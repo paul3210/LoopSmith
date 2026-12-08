@@ -1197,9 +1197,9 @@ class ShopScreen(
         bottom: Float,
         engine: LoopEngine
     ) {
-        val gap = 11f * density
+        val gap = 10f * density
         val totalH = bottom - top - gap
-        val heroH = totalH * 0.57f
+        val heroH = totalH * 0.615f
         val dropH = totalH - heroH
 
         val vip = engine.isVip()
@@ -1326,40 +1326,54 @@ class ShopScreen(
             monoPaint
         )
 
-        // 3 compact icon-backed perk rows
-        val ctaH = min(42f * density, heroH * 0.21f)
+        // 4 compact icon-backed perk rows
+        val ctaH = min(40f * density, heroH * 0.19f)
         vipCtaRect.set(
             vipHeroRect.left + 13f * density,
-            vipHeroRect.bottom - 13f * density - ctaH,
+            vipHeroRect.bottom - 12f * density - ctaH,
             vipHeroRect.right - 13f * density,
-            vipHeroRect.bottom - 13f * density
+            vipHeroRect.bottom - 12f * density
         )
 
-        val perksTop = vipHeroRect.top + 60f * density
-        val perksBottom = vipCtaRect.top - 10f * density
-        val rowH = (perksBottom - perksTop) / 3f
-        val perkLabels = arrayOf("No Interstitial Ads", "2x Fever Charge", "Exclusive Gold Star Trail")
-        for (i in 0 until 3) {
+        val perksTop = vipHeroRect.top + 56f * density
+        val perksBottom = vipCtaRect.top - 8f * density
+        val rowH = (perksBottom - perksTop) / 4f
+        val perkLabels = arrayOf(
+            "Zero Forced Interstitial Ads",
+            "EMP Pulse (2x Tap Shockwave) + Reflex Slow-Mo",
+            "Orbiting Cyber Drone + Gold Star Trail",
+            "2x Fever Charge & 3x Fever Coin Magnet"
+        )
+        for (i in 0 until 4) {
             val rowCy = perksTop + rowH * (i + 0.5f)
-            val iconCx = vipHeroRect.left + 25f * density
+            val iconCx = vipHeroRect.left + 24f * density
+            val boxHalf = min(9.5f * density, rowH * 0.38f)
             auxRect.set(
-                iconCx - 10.5f * density,
-                rowCy - 10.5f * density,
-                iconCx + 10.5f * density,
-                rowCy + 10.5f * density
+                iconCx - boxHalf,
+                rowCy - boxHalf,
+                iconCx + boxHalf,
+                rowCy + boxHalf
             )
             fillPaint.color = withAlpha(goldColor, 34)
-            canvas.drawRoundRect(auxRect, 6f * density, 6f * density, fillPaint)
+            canvas.drawRoundRect(auxRect, 5.5f * density, 5.5f * density, fillPaint)
             strokePaint.color = withAlpha(goldColor, 145)
             strokePaint.strokeWidth = 1f
-            canvas.drawRoundRect(auxRect, 6f * density, 6f * density, strokePaint)
+            canvas.drawRoundRect(auxRect, 5.5f * density, 5.5f * density, strokePaint)
 
-            drawVipPerkVectorIcon(canvas, i, iconCx, rowCy, 5.5f * density)
+            drawVipPerkVectorIcon(canvas, i, iconCx, rowCy, boxHalf * 0.54f)
 
+            val textX = iconCx + boxHalf + 8f * density
+            val maxTextW = (vipHeroRect.right - 12f * density - textX).coerceAtLeast(80f * density)
+            var labelSize = 11.2f * density
             titlePaint.textAlign = Paint.Align.LEFT
-            titlePaint.textSize = 12.2f * density
+            titlePaint.textSize = labelSize
+            val measured = titlePaint.measureText(perkLabels[i])
+            if (measured > maxTextW) {
+                labelSize *= (maxTextW / measured)
+                titlePaint.textSize = labelSize
+            }
             titlePaint.color = Color.rgb(241, 245, 249)
-            canvas.drawText(perkLabels[i], iconCx + 18f * density, rowCy + 4.2f * density, titlePaint)
+            canvas.drawText(perkLabels[i], textX, rowCy + labelSize * 0.35f, titlePaint)
         }
 
         // VIP CTA — Play Billing price on Google Play, or 24-Hour VIP Trial (Watch 3 Ads) on multi-store builds
@@ -1436,8 +1450,8 @@ class ShopScreen(
         titlePaint.color = Color.WHITE
         canvas.drawText("FREE SUPPLY DROP", infoLeft, headerY, titlePaint)
 
-        // WATCH AD pill tag on top-right
-        val tagText = if (vip) "VIP 0s" else "WATCH AD"
+        // WATCH AD pill tag on top-right (always requires rewarded ad even for VIP)
+        val tagText = "WATCH AD"
         monoPaint.textSize = 8.4f * density
         val tagW = monoPaint.measureText(tagText) + 12f * density
         val tagH = 17f * density
@@ -1466,7 +1480,7 @@ class ShopScreen(
         titlePaint.textSize = 10.5f * density
         titlePaint.color = slateText
         canvas.drawText(
-            if (vip) "Instant VIP coin cache" else "Rewarded AdMob drop",
+            "Rewarded AdMob drop",
             infoLeft,
             headerY + 35f * density,
             titlePaint
@@ -1483,7 +1497,7 @@ class ShopScreen(
         drawTactileBevelButton(
             canvas = canvas,
             bounds = dropCtaRect,
-            label = if (vip) "CLAIM +150 C · 0s" else "CLAIM +150 C",
+            label = "CLAIM +150 C",
             isAffordable = true,
             isActiveBadge = false,
             isMaxed = false,
@@ -1500,25 +1514,20 @@ class ShopScreen(
         strokePaint.strokeWidth = 1.4f * density
         when (index) {
             0 -> {
-                // No interstitial ads slash circle
+                // Zero forced interstitial ads slash circle
                 canvas.drawCircle(cx, cy, r, strokePaint)
                 canvas.drawLine(cx - r * 0.7f, cy + r * 0.7f, cx + r * 0.7f, cy - r * 0.7f, strokePaint)
             }
             1 -> {
-                // Lightning bolt for 2x Fever Charge
-                path.reset()
-                path.moveTo(cx + r * 0.2f, cy - r)
-                path.lineTo(cx - r * 0.55f, cy + r * 0.1f)
-                path.lineTo(cx + r * 0.05f, cy + r * 0.1f)
-                path.lineTo(cx - r * 0.2f, cy + r)
-                path.lineTo(cx + r * 0.55f, cy - r * 0.1f)
-                path.lineTo(cx - r * 0.05f, cy - r * 0.1f)
-                path.close()
+                // EMP shockwave rings + core pulse
+                canvas.drawCircle(cx, cy, r * 0.98f, strokePaint)
+                strokePaint.color = cyanColor
+                canvas.drawCircle(cx, cy, r * 0.56f, strokePaint)
                 fillPaint.color = goldColor
-                canvas.drawPath(path, fillPaint)
+                canvas.drawCircle(cx, cy, r * 0.24f, fillPaint)
             }
-            else -> {
-                // Star for Exclusive Gold Star Trail
+            2 -> {
+                // Orbiting Cyber Drone + Gold Star Trail
                 path.reset()
                 for (i in 0 until 8) {
                     val rad = if (i % 2 == 0) r * 1.05f else r * 0.42f
@@ -1527,6 +1536,19 @@ class ShopScreen(
                     val py = cy + (sin(a) * rad).toFloat()
                     if (i == 0) path.moveTo(px, py) else path.lineTo(px, py)
                 }
+                path.close()
+                fillPaint.color = goldColor
+                canvas.drawPath(path, fillPaint)
+            }
+            else -> {
+                // Lightning bolt for 2x Fever Charge & 3x Fever Coin Magnet
+                path.reset()
+                path.moveTo(cx + r * 0.2f, cy - r)
+                path.lineTo(cx - r * 0.55f, cy + r * 0.1f)
+                path.lineTo(cx + r * 0.05f, cy + r * 0.1f)
+                path.lineTo(cx - r * 0.2f, cy + r)
+                path.lineTo(cx + r * 0.55f, cy - r * 0.1f)
+                path.lineTo(cx - r * 0.05f, cy - r * 0.1f)
                 path.close()
                 fillPaint.color = goldColor
                 canvas.drawPath(path, fillPaint)
