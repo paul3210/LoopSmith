@@ -25,25 +25,40 @@ jobs:
         working-directory: android
         run: gradle assembleRelease bundleRelease
 
-      - name: Sign Release APK
-        uses: r0adkll/sign-android-release@v1
-        with:
-          releaseDirectory: android/app/build/outputs/apk/release
-          signingKeyBase64: ${{ secrets.KEYSTORE_BASE64 }}
-          alias: ${{ secrets.KEY_ALIAS }}
-          keyStorePassword: ${{ secrets.KEYSTORE_PASSWORD }}
-          keyPassword: ${{ secrets.KEY_PASSWORD }}
-          buildToolsVersion: '34.0.0'
+      - name: Sign Release APK and AAB
+        run: |
+          echo "${{ secrets.KEYSTORE_BASE64 }}" | base64 -d > release.jks
+          BUILD_TOOLS_DIR=$(ls -d $ANDROID_HOME/build-tools/* | sort -V | tail -n 1)
+          ZIPALIGN="$BUILD_TOOLS_DIR/zipalign"
+          APKSIGNER="$BUILD_TOOLS_DIR/apksigner"
 
-      - name: Sign Release AAB
-        uses: r0adkll/sign-android-release@v1
-        with:
-          releaseDirectory: android/app/build/outputs/bundle/release
-          signingKeyBase64: ${{ secrets.KEYSTORE_BASE64 }}
-          alias: ${{ secrets.KEY_ALIAS }}
-          keyStorePassword: ${{ secrets.KEYSTORE_PASSWORD }}
-          keyPassword: ${{ secrets.KEY_PASSWORD }}
-          buildToolsVersion: '34.0.0'
+          APK_DIR="android/app/build/outputs/apk/release"
+          UNSIGNED_APK=$(ls "$APK_DIR"/*-unsigned.apk | head -n 1)
+          ALIGNED_APK="$APK_DIR/app-release-aligned.apk"
+          SIGNED_APK="$APK_DIR/app-release-signed.apk"
+
+          "$ZIPALIGN" -p -f 4 "$UNSIGNED_APK" "$ALIGNED_APK"
+          "$APKSIGNER" sign \
+            --ks release.jks \
+            --ks-key-alias "${{ secrets.KEY_ALIAS }}" \
+            --ks-pass "pass:${{ secrets.KEYSTORE_PASSWORD }}" \
+            --key-pass "pass:${{ secrets.KEY_PASSWORD }}" \
+            --out "$SIGNED_APK" \
+            "$ALIGNED_APK"
+
+          AAB_DIR="android/app/build/outputs/bundle/release"
+          UNSIGNED_AAB=$(ls "$AAB_DIR"/*.aab | grep -v -- "-signed\.aab$" | head -n 1)
+          SIGNED_AAB="$AAB_DIR/app-release-signed.aab"
+
+          cp "$UNSIGNED_AAB" "$SIGNED_AAB"
+          jarsigner -verbose -sigalg SHA256withRSA -digestalg SHA-256 \
+            -keystore release.jks \
+            -storepass "${{ secrets.KEYSTORE_PASSWORD }}" \
+            -keypass "${{ secrets.KEY_PASSWORD }}" \
+            "$SIGNED_AAB" \
+            "${{ secrets.KEY_ALIAS }}"
+
+          rm -f release.jks
 
       - name: Upload Signed Release Builds
         uses: actions/upload-artifact@v4
