@@ -1,0 +1,24 @@
+name: Generate Release Keystore
+on:
+  workflow_dispatch:
+jobs:
+  generate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/setup-java@v4
+        with:
+          java-version: '17'
+          distribution: 'temurin'
+      - name: Create Keystore
+        env:
+          PASS: ${{ secrets.KEYSTORE_PASSWORD }}
+          ALIAS: ${{ secrets.KEY_ALIAS }}
+        run: |
+          keytool -genkey -v -keystore loopsmith-release.jks -keyalg RSA -keysize 2048 -validity 10000 -alias "$ALIAS" -storepass "$PASS" -keypass "$PASS" -dname "CN=LoopSmith, O=P_Production, C=NG"
+          base64 -w 0 loopsmith-release.jks > keystore_base64.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: loopsmith-signing-keys
+          path: |
+            loopsmith-release.jks
+            keystore_base64.txt
