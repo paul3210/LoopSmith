@@ -17,13 +17,27 @@ android {
         versionName = "1.0"
     }
 
+    buildFeatures {
+        buildConfig = true
+    }
+
     buildTypes {
+        debug {
+            manifestPlaceholders["admobAppId"] = "ca-app-pub-3940256099942544~3347511713"
+            buildConfigField("String", "ADMOB_INTERSTITIAL_ID", "\"ca-app-pub-3940256099942544/1033173712\"")
+            buildConfigField("String", "ADMOB_REVIVE_ID", "\"ca-app-pub-3940256099942544/5224354917\"")
+            buildConfigField("String", "ADMOB_SUPPLY_DROP_ID", "\"ca-app-pub-3940256099942544/5224354917\"")
+        }
         release {
             isMinifyEnabled = false
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
             )
+            manifestPlaceholders["admobAppId"] = "ca-app-pub-4700425488384350~9598668626"
+            buildConfigField("String", "ADMOB_INTERSTITIAL_ID", "\"ca-app-pub-4700425488384350/6546284825\"")
+            buildConfigField("String", "ADMOB_REVIVE_ID", "\"ca-app-pub-4700425488384350/8768802687\"")
+            buildConfigField("String", "ADMOB_SUPPLY_DROP_ID", "\"ca-app-pub-4700425488384350/5160343128\"")
         }
     }
 

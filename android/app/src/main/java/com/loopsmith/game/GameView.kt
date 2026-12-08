@@ -992,6 +992,7 @@ class GameView(
         val online = engine.isOnline()
         val vip = engine.isVip()
         val rewardEnabled = engine.isRewardedAvailable()
+        val reviveRewardEnabled = engine.isRewardedAvailable(RewardedActionType.REVIVE)
 
         textPaint.textAlign = Paint.Align.CENTER
         textPaint.textSize = 22f * density
@@ -1028,7 +1029,7 @@ class GameView(
             val reviveLabel = when {
                 vip -> "VIP INSTANT REVIVE"
                 !online -> "REVIVE (OFFLINE)"
-                !rewardEnabled -> "REVIVE (AD LOADING)"
+                !reviveRewardEnabled -> "REVIVE (AD LOADING)"
                 else -> "FIRST-DEATH REVIVE (AD)"
             }
             drawActionButton(
@@ -1037,7 +1038,7 @@ class GameView(
                 reviveLabel,
                 goldColor,
                 bgColor,
-                enabled = rewardEnabled
+                enabled = reviveRewardEnabled
             )
             y += btnH + gap
         } else {

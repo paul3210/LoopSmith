@@ -176,6 +176,7 @@ interface MonetizationHost {
         onGranted: () -> Unit,
         onUnavailable: () -> Unit = {}
     )
+    fun requestPostRunInterstitial()
 }
 
 class LoopEngine(
@@ -267,6 +268,7 @@ class LoopEngine(
         private set
     var coinsDoubledThisRun: Boolean = false
         private set
+    private var rewardedAdShownThisRun: Boolean = false
     var mythicArmedForNextRun: Boolean = false
         private set
     var mythicActiveThisRun: Boolean = false
@@ -353,11 +355,23 @@ class LoopEngine(
 
     fun isVip(): Boolean = monetizationManager.isVip()
 
+    fun isLifetimeVip(): Boolean = monetizationManager.isLifetimeVip()
+
+    fun isVipTrialActive(): Boolean = monetizationManager.isVipTrialActive()
+
+    fun shouldUseVipTrialFallback(): Boolean = monetizationManager.shouldUseVipTrialFallback()
+
+    fun getVipTrialAdCount(): Int = monetizationManager.getVipTrialAdCount()
+
+    fun getVipTrialRemainingLabel(): String = monetizationManager.getVipTrialRemainingLabel()
+
     fun getSparks(): Int = monetizationManager.getSparksBalance()
 
     fun isOnline(): Boolean = monetizationManager.isOnline()
 
-    fun isRewardedAvailable(): Boolean = monetizationManager.isRewardedActionAvailable()
+    fun isRewardedAvailable(
+        actionType: RewardedActionType = RewardedActionType.FREE_COINS_150
+    ): Boolean = monetizationManager.isRewardedActionAvailable(actionType)
 
     fun getBillingStatusLabel(): String = monetizationManager.getBillingStatusLabel()
 
@@ -481,6 +495,7 @@ class LoopEngine(
         shieldCharges = if (upgradeLevels[ArmoryUpgrade.SHIELD_MATRIX.ordinal] > 0) 1 else 0
         reviveUsedThisRun = false
         coinsDoubledThisRun = false
+        rewardedAdShownThisRun = false
         reviveCountdownSec = REVIVE_COUNTDOWN_SEC
         isWaitingForReviveAd = false
         reviveInvulnTimer = 0f
@@ -1176,7 +1191,31 @@ class LoopEngine(
     }
 
     fun requestVipPurchaseFromArmory() {
-        monetizationHost.requestPurchase(MonetizationManager.PRODUCT_VIP_FOUNDER)
+        if (monetizationManager.isVip()) {
+            showToast("Ad-Free VIP Pass already active!")
+            return
+        }
+        if (monetizationManager.shouldUseVipTrialFallback()) {
+            monetizationHost.requestRewardedAction(
+                actionType = RewardedActionType.VIP_TRIAL_AD,
+                onGranted = {
+                    val activated = monetizationManager.recordVipTrialAdCompleted()
+                    synchronized(lock) {
+                        val count = if (activated) MonetizationManager.VIP_TRIAL_REQUIRED_ADS else monetizationManager.getVipTrialAdCount()
+                        shopScreen.triggerVipTrialProgressFX(count, activated)
+                        if (activated) {
+                            soundManager.playFeverFanfare()
+                            hapticManager.vibrateLoopClosure()
+                        } else {
+                            soundManager.playPopChime(combo = 3 + count, nodeCount = 2, isChainPulse = false)
+                            hapticManager.vibrateGraze()
+                        }
+                    }
+                }
+            )
+        } else {
+            monetizationHost.requestPurchase(MonetizationManager.PRODUCT_VIP_FOUNDER)
+        }
     }
 
     fun requestSupplyDropFromArmory() {
@@ -1239,6 +1278,7 @@ class LoopEngine(
             }
             val wasAlreadyGameOver = state == EngineState.GAME_OVER
             reviveUsedThisRun = true
+            rewardedAdShownThisRun = true
             isWaitingForReviveAd = false
             state = EngineState.PLAYING
             reviveInvulnTimer = 3.0f
@@ -1298,6 +1338,7 @@ class LoopEngine(
         synchronized(lock) {
             if (coinsDoubledThisRun || runCoins <= 0) return
             coinsDoubledThisRun = true
+            rewardedAdShownThisRun = true
             val bonus = runCoins
             runCoins += bonus
             totalCoins += bonus
@@ -1309,6 +1350,7 @@ class LoopEngine(
 
     private fun grantMythicUpgradeInternal() {
         synchronized(lock) {
+            rewardedAdShownThisRun = true
             if (state == EngineState.PLAYING) {
                 mythicActiveThisRun = true
                 feverProgress = max(feverProgress, 0.50f)
@@ -1713,6 +1755,10 @@ class LoopEngine(
             .putInt(KEY_HIGH_SCORE, highScore)
             .putInt(KEY_TOTAL_COINS, totalCoins)
             .apply()
+
+        if (!monetizationManager.isVip() && !rewardedAdShownThisRun && runCount >= 2) {
+            monetizationHost.requestPostRunInterstitial()
+        }
     }
 
     private fun spawnStandardOrBonusNode() {

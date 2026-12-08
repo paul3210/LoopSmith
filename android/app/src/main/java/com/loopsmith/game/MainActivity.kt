@@ -95,6 +95,12 @@ class MainActivity : ComponentActivity(), MonetizationHost {
         }
     }
 
+    override fun requestPostRunInterstitial() {
+        runOnUiThread {
+            monetizationManager.maybeShowInterstitial(this)
+        }
+    }
+
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
         if (hasFocus) {

@@ -51,12 +51,12 @@ const FILE_META: Record<
   },
   'MonetizationManager.kt': {
     group: 'Core Gameplay (Kotlin)',
-    summary: 'Play Billing 9.1.0 (vip_founder + consumables + status) & AdMob 25.5.0 opt-in Rewarded Ads (+150 Coins, Revive, 2x)',
+    summary: 'Play Billing 9.1.0, BuildConfig AdMob IDs (Interstitial, Revive, Supply Drop), and multi-store 24-Hour VIP Trial fallback',
     order: 7,
   },
   'build.gradle.kts': {
     group: 'Gradle & Manifest',
-    summary: 'Gradle Kotlin DSL targeting API 36, minSdk 24, Kotlin 2.3.0 compilerOptions DSL, Billing 9.1.0 & AdMob 25.5.0',
+    summary: 'Gradle Kotlin DSL with BuildConfig AdMob IDs (debug test vs release prod), API 36, minSdk 24, Billing 9.1.0 & AdMob 25.5.0',
     order: 7,
   },
   'libs.versions.toml': {
@@ -66,7 +66,7 @@ const FILE_META: Record<
   },
   'AndroidManifest.xml': {
     group: 'Gradle & Manifest',
-    summary: 'Launcher icon/roundIcon attributes, INTERNET, ACCESS_NETWORK_STATE, VIBRATE permissions, and AdMob test App ID',
+    summary: 'Launcher icon/roundIcon attributes, INTERNET, ACCESS_NETWORK_STATE, VIBRATE permissions, and ${admobAppId} placeholder',
     order: 9,
   },
   'ic_launcher.xml': {

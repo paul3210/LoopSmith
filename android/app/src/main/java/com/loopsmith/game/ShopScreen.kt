@@ -243,6 +243,23 @@ class ShopScreen(
         )
     }
 
+    fun triggerVipTrialProgressFX(completedCount: Int, activated24h: Boolean) {
+        val bx = if (!vipCtaRect.isEmpty) vipCtaRect.centerX() else vipHeroRect.centerX()
+        val by = if (!vipCtaRect.isEmpty) vipCtaRect.centerY() else vipHeroRect.centerY()
+        spawnBurst(bx, by, goldColor, if (activated24h) emeraldColor else cyanColor, if (activated24h) 30 else 18)
+        popups.add(
+            ShopPopupText(
+                text = if (activated24h) "24H VIP ACTIVE!" else "TRIAL $completedCount/3",
+                x = bx,
+                y = by - 14f * density,
+                vy = -44f * density,
+                color = goldColor,
+                life = 0.95f,
+                maxLife = 0.95f
+            )
+        )
+    }
+
     fun update(dt: Float, actualCoins: Int) {
         timeSec += dt
 
@@ -595,9 +612,16 @@ class ShopScreen(
             )
 
             monoPaint.textAlign = Paint.Align.CENTER
-            monoPaint.textSize = 10.2f * density
+            var labelSize = 10.2f * density
+            monoPaint.textSize = labelSize
+            val maxTextW = max(24f * density, auxRect.width() - 16f * density)
+            val measuredW = monoPaint.measureText(label)
+            if (measuredW > maxTextW) {
+                labelSize = max(7.4f * density, labelSize * (maxTextW / measuredW))
+                monoPaint.textSize = labelSize
+            }
             monoPaint.color = bgColor
-            canvas.drawText(label, auxRect.centerX(), auxRect.centerY() + 3.6f * density, monoPaint)
+            canvas.drawText(label, auxRect.centerX(), auxRect.centerY() + labelSize * 0.35f, monoPaint)
         } else {
             // Unaffordable: crisp dark slate bevel + padlock vector icon + price
             fillPaint.color = slateBevel
@@ -1179,6 +1203,9 @@ class ShopScreen(
         val dropH = totalH - heroH
 
         val vip = engine.isVip()
+        val trialActive = engine.isVipTrialActive() && !engine.isLifetimeVip()
+        val trialFallback = engine.shouldUseVipTrialFallback()
+        val trialCount = engine.getVipTrialAdCount()
 
         // TOP HERO CARD — Ad-Free VIP Pass (#1E170A to #2B1F0A dark-gold metallic gradient)
         vipHeroRect.set(left, top, right, top + heroH)
@@ -1223,10 +1250,14 @@ class ShopScreen(
             canvas.restore()
         }
 
-        // BEST VALUE / VIP ACTIVE pill top-right
+        // BEST VALUE / 24H TRIAL / VIP ACTIVE pill top-right
         val badgePulse = 0.88f + 0.12f * sin(timeSec * 4.5f)
         monoPaint.textSize = 9f * density
-        val badgeLabel = if (vip) "VIP ACTIVE" else "BEST VALUE"
+        val badgeLabel = when {
+            vip -> "VIP ACTIVE"
+            trialFallback -> "24H TRIAL"
+            else -> "BEST VALUE"
+        }
         val badgeW = monoPaint.measureText(badgeLabel) + 16f * density
         val badgeH = 21f * density
         auxRect.set(
@@ -1282,8 +1313,14 @@ class ShopScreen(
         monoPaint.textAlign = Paint.Align.LEFT
         monoPaint.textSize = 9.2f * density
         monoPaint.color = goldColor
+        val subtitleLabel = when {
+            trialActive -> "24H VIP TRIAL · ${engine.getVipTrialRemainingLabel()} LEFT"
+            vip -> "ONE-TIME LIFETIME UNLOCK"
+            trialFallback -> "MULTI-STORE VIP TRIAL · 24 HOURS"
+            else -> "ONE-TIME LIFETIME UNLOCK"
+        }
         canvas.drawText(
-            "ONE-TIME LIFETIME UNLOCK",
+            subtitleLabel,
             vipHeroRect.left + 58f * density,
             vipHeroRect.top + 46f * density,
             monoPaint
@@ -1325,9 +1362,14 @@ class ShopScreen(
             canvas.drawText(perkLabels[i], iconCx + 18f * density, rowCy + 4.2f * density, titlePaint)
         }
 
-        // VIP CTA — NEVER shows LOADING..., always real price or $1.99 fallback
+        // VIP CTA — Play Billing price on Google Play, or 24-Hour VIP Trial (Watch 3 Ads) on multi-store builds
         val vipPriceLabel = engine.getPriceLabel(MonetizationManager.PRODUCT_VIP_FOUNDER, "$1.99")
-        val vipCtaText = if (vip) "✓ VIP PASS ACTIVE" else "UNLOCK VIP · $vipPriceLabel"
+        val vipCtaText = when {
+            trialActive -> "✓ 24H VIP TRIAL ACTIVE"
+            vip -> "✓ VIP PASS ACTIVE"
+            trialFallback -> "24-Hour VIP Trial — Watch 3 Ads ($trialCount/3)"
+            else -> "UNLOCK VIP · $vipPriceLabel"
+        }
         drawTactileBevelButton(
             canvas = canvas,
             bounds = vipCtaRect,
