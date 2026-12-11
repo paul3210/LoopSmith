@@ -9,7 +9,6 @@ import android.net.NetworkCapabilities
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
-import com.android.billingclient.api.AcknowledgePurchaseParams
 import com.android.billingclient.api.BillingClient
 import com.android.billingclient.api.BillingClientStateListener
 import com.android.billingclient.api.BillingFlowParams
@@ -67,6 +66,9 @@ class MonetizationManager(
     private var isConnecting = false
 
     @Volatile
+    private var billingClient: BillingClient? = null
+
+    @Volatile
     private var storeStatus: BillingStoreStatus = BillingStoreStatus.CONNECTING
 
     @Volatile
@@ -91,40 +93,52 @@ class MonetizationManager(
     private var isLoadingInterstitial = false
 
     @Volatile
-    private var lastInterstitialShownAtMs = 0L
+    private var roundsSinceLastInterstitial = 0
+
+    @Volatile
+    private var lastInterstitialShownAtMs = System.currentTimeMillis()
+
+    @Volatile
+    private var rewardedAdWatchedThisRound = false
 
     @Volatile
     private var adsInitialized = false
 
-    private val billingClient: BillingClient = BillingClient.newBuilder(appContext)
-        .setListener(this)
-        .enablePendingPurchases(
-            PendingPurchasesParams.newBuilder()
-                .enableOneTimeProducts()
-                .build()
-        )
-        .enableAutoServiceReconnection()
-        .build()
-
     fun initialize() {
+        // Ensure VIP defaults to inactive (0/5 stamps) unless earned via the 5-ad 24-Hour VIP Pass
+        if (prefs.contains(KEY_IS_VIP) || prefs.contains("vip_runs_remaining") || prefs.contains("vipActive")) {
+            prefs.edit()
+                .remove(KEY_IS_VIP)
+                .remove("vip_runs_remaining")
+                .remove("vipActive")
+                .apply()
+        }
+        lastInterstitialShownAtMs = System.currentTimeMillis()
         MobileAds.initialize(appContext) {
             adsInitialized = true
-            preloadAllAdsIfNeeded()
+            mainHandler.post {
+                preloadReviveRewardedAdIfNeeded()
+                preloadSupplyDropRewardedAdIfNeeded()
+                preloadInterstitialAdIfNeeded()
+            }
         }
         startBillingConnection()
     }
 
     fun restoreAndRefresh() {
-        if (isNonPlayStoreInstallOrUnsupportedDevice()) {
+        if (!isInstalledFromPlayStore()) {
             storeStatus = BillingStoreStatus.UNAVAILABLE
         } else if (!isOnline()) {
             storeStatus = BillingStoreStatus.OFFLINE
-        } else if (!billingClient.isReady) {
-            startBillingConnection()
         } else {
-            queryPurchasesInternal()
-            if (productDetailsCache.isEmpty()) {
-                queryProductDetails()
+            val client = billingClient
+            if (client == null || !client.isReady) {
+                startBillingConnection()
+            } else {
+                queryPurchasesInternal()
+                if (productDetailsCache.isEmpty()) {
+                    queryProductDetails()
+                }
             }
         }
         if (adsInitialized) {
@@ -132,61 +146,95 @@ class MonetizationManager(
         }
     }
 
-    fun isLifetimeVip(): Boolean = synchronized(stateLock) {
-        prefs.getBoolean(KEY_IS_VIP, false)
-    }
-
-    fun isVipTrialActive(): Boolean = synchronized(stateLock) {
-        prefs.getLong(KEY_VIP_TRIAL_EXPIRES_AT, 0L) > System.currentTimeMillis()
-    }
-
-    fun isVip(): Boolean = isLifetimeVip() || isVipTrialActive()
-
-    fun getVipTrialAdCount(): Int = synchronized(stateLock) {
-        if (isLifetimeVip() || isVipTrialActive()) 0
-        else prefs.getInt(KEY_VIP_TRIAL_AD_COUNT, 0).coerceIn(0, VIP_TRIAL_REQUIRED_ADS - 1)
-    }
-
-    fun getVipTrialRemainingMs(): Long = synchronized(stateLock) {
-        (prefs.getLong(KEY_VIP_TRIAL_EXPIRES_AT, 0L) - System.currentTimeMillis()).coerceAtLeast(0L)
-    }
-
-    fun getVipTrialRemainingLabel(): String {
-        val remMs = getVipTrialRemainingMs()
-        if (remMs <= 0L) return "0M"
-        val totalMinutes = (remMs / 60_000L).toInt().coerceAtLeast(1)
-        val hours = totalMinutes / 60
-        val mins = totalMinutes % 60
-        return if (hours > 0) {
-            String.format(Locale.US, "%dH %02dM", hours, mins)
-        } else {
-            String.format(Locale.US, "%dM", mins)
+    fun onRoundStarted() {
+        rewardedAdWatchedThisRound = false
+        if (adsInitialized) {
+            preloadAllAdsIfNeeded()
         }
     }
 
-    fun shouldUseVipTrialFallback(): Boolean {
-        if (isLifetimeVip()) return false
-        if (isNonPlayStoreInstallOrUnsupportedDevice()) return true
-        return storeStatus == BillingStoreStatus.UNAVAILABLE
+    fun isVip(): Boolean = synchronized(stateLock) {
+        val expiresAt = prefs.getLong(KEY_VIP_EXPIRES_AT, 0L)
+        if (expiresAt <= 0L) return@synchronized false
+        val now = System.currentTimeMillis()
+        if (now < expiresAt) {
+            return@synchronized true
+        }
+        // Reset vipAdStamps back to 0 once the 24-hour VIP pass expires
+        prefs.edit()
+            .putLong(KEY_VIP_EXPIRES_AT, 0L)
+            .putInt(KEY_VIP_AD_STAMPS, 0)
+            .apply()
+        false
     }
 
-    fun recordVipTrialAdCompleted(): Boolean {
+    fun getVipAdStamps(): Int = synchronized(stateLock) {
+        val expiresAt = prefs.getLong(KEY_VIP_EXPIRES_AT, 0L)
+        val now = System.currentTimeMillis()
+        if (expiresAt > 0L) {
+            if (now < expiresAt) {
+                return@synchronized VIP_STAMP_REQUIRED_ADS
+            }
+            prefs.edit()
+                .putLong(KEY_VIP_EXPIRES_AT, 0L)
+                .putInt(KEY_VIP_AD_STAMPS, 0)
+                .apply()
+            return@synchronized 0
+        }
+        prefs.getInt(KEY_VIP_AD_STAMPS, 0).coerceIn(0, VIP_STAMP_REQUIRED_ADS - 1)
+    }
+
+    fun getVipRemainingMs(): Long = synchronized(stateLock) {
+        val expiresAt = prefs.getLong(KEY_VIP_EXPIRES_AT, 0L)
+        if (expiresAt <= 0L) return@synchronized 0L
+        val rem = expiresAt - System.currentTimeMillis()
+        if (rem <= 0L) {
+            prefs.edit()
+                .putLong(KEY_VIP_EXPIRES_AT, 0L)
+                .putInt(KEY_VIP_AD_STAMPS, 0)
+                .apply()
+            0L
+        } else {
+            rem
+        }
+    }
+
+    fun getVipCountdownLabel(): String {
+        val remMs = getVipRemainingMs()
+        if (remMs <= 0L) return "00H 00M REMAINING"
+        if (remMs < 60_000L) {
+            val secs = (remMs / 1000L).toInt().coerceAtLeast(1)
+            return String.format(Locale.US, "00H 00M %02dS REMAINING", secs)
+        }
+        val totalMinutes = (remMs / 60_000L).toInt()
+        val hours = totalMinutes / 60
+        val mins = totalMinutes % 60
+        return String.format(Locale.US, "%02dH %02dM REMAINING", hours, mins)
+    }
+
+    fun isInstalledFromPlayStore(): Boolean {
+        val installer = getInstallerPackageNameCompat()
+        return installer == PLAY_STORE_PACKAGE && isPlayStoreInstalledCompat()
+    }
+
+    fun recordVipStampAdCompleted(): Boolean {
         val activated24h: Boolean
         val newCount: Int
         synchronized(stateLock) {
             if (isVip()) return true
-            val next = prefs.getInt(KEY_VIP_TRIAL_AD_COUNT, 0) + 1
-            if (next >= VIP_TRIAL_REQUIRED_ADS) {
-                val expiresAt = System.currentTimeMillis() + VIP_TRIAL_DURATION_MS
+            val next = prefs.getInt(KEY_VIP_AD_STAMPS, 0) + 1
+            if (next >= VIP_STAMP_REQUIRED_ADS) {
+                val expiresAt = System.currentTimeMillis() + VIP_24H_DURATION_MS
                 prefs.edit()
-                    .putInt(KEY_VIP_TRIAL_AD_COUNT, 0)
-                    .putLong(KEY_VIP_TRIAL_EXPIRES_AT, expiresAt)
+                    .putInt(KEY_VIP_AD_STAMPS, VIP_STAMP_REQUIRED_ADS)
+                    .putLong(KEY_VIP_EXPIRES_AT, expiresAt)
                     .apply()
+                interstitialAd = null
                 activated24h = true
-                newCount = VIP_TRIAL_REQUIRED_ADS
+                newCount = VIP_STAMP_REQUIRED_ADS
             } else {
                 prefs.edit()
-                    .putInt(KEY_VIP_TRIAL_AD_COUNT, next)
+                    .putInt(KEY_VIP_AD_STAMPS, next)
                     .apply()
                 activated24h = false
                 newCount = next
@@ -195,8 +243,8 @@ class MonetizationManager(
         mainHandler.post {
             onStateChanged()
             onStatusMessage(
-                if (activated24h) "24-Hour VIP Trial Activated!"
-                else "VIP Trial Progress: $newCount/$VIP_TRIAL_REQUIRED_ADS Ads"
+                if (activated24h) "24-Hour VIP Pass Activated!"
+                else "VIP Progress: $newCount/$VIP_STAMP_REQUIRED_ADS Ads"
             )
         }
         return activated24h
@@ -229,14 +277,14 @@ class MonetizationManager(
     }
 
     fun getStoreStatus(): BillingStoreStatus {
-        if (isNonPlayStoreInstallOrUnsupportedDevice()) return BillingStoreStatus.UNAVAILABLE
+        if (!isInstalledFromPlayStore()) return BillingStoreStatus.UNAVAILABLE
         if (!isOnline()) return BillingStoreStatus.OFFLINE
         return storeStatus
     }
 
     fun getBillingStatusLabel(): String {
-        if (isNonPlayStoreInstallOrUnsupportedDevice()) {
-            return "MULTI-STORE MODE · 24H VIP TRIAL"
+        if (!isInstalledFromPlayStore()) {
+            return "MULTI-STORE · REWARDED VIP PASS"
         }
         if (!isOnline()) return "OFFLINE · EARN COINS IN ARENA"
         return when (storeStatus) {
@@ -244,28 +292,29 @@ class MonetizationManager(
                 if (productDetailsCache.isEmpty() && isQueryingProducts) {
                     "LOADING PLAY STORE..."
                 } else if (productDetailsCache.isEmpty()) {
-                    "PLAY DEBUG / SIDELOAD MODE"
+                    "PLAY STORE SYNCING..."
                 } else {
                     "GOOGLE PLAY STORE READY"
                 }
             }
             BillingStoreStatus.CONNECTING -> "CONNECTING TO PLAY STORE..."
-            BillingStoreStatus.UNAVAILABLE -> "MULTI-STORE MODE · 24H VIP TRIAL"
+            BillingStoreStatus.UNAVAILABLE -> "MULTI-STORE · REWARDED VIP PASS"
             BillingStoreStatus.OFFLINE -> "OFFLINE · EARN COINS IN ARENA"
         }
     }
 
+    fun isReviveReady(): Boolean = isOnline() && reviveRewardedAd != null
+
+    fun isRewardedReady(): Boolean = isOnline() && supplyDropRewardedAd != null
+
     fun isRewardedActionAvailable(
         actionType: RewardedActionType = RewardedActionType.FREE_COINS_150
-    ): Boolean {
-        val adReady = when (actionType) {
-            RewardedActionType.REVIVE -> reviveRewardedAd != null
-            RewardedActionType.FREE_COINS_150,
-            RewardedActionType.VIP_TRIAL_AD,
-            RewardedActionType.DOUBLE_COINS,
-            RewardedActionType.MYTHIC_UPGRADE -> supplyDropRewardedAd != null
-        }
-        return isOnline() && adReady
+    ): Boolean = when (actionType) {
+        RewardedActionType.REVIVE -> isReviveReady()
+        RewardedActionType.FREE_COINS_150,
+        RewardedActionType.VIP_TRIAL_AD,
+        RewardedActionType.DOUBLE_COINS,
+        RewardedActionType.MYTHIC_UPGRADE -> isRewardedReady()
     }
 
     fun isRewardedAdReady(
@@ -284,29 +333,27 @@ class MonetizationManager(
     }
 
     fun isProductPurchasable(productId: String): Boolean {
-        if (!isOnline()) return false
-        if (productId == PRODUCT_VIP_FOUNDER && isVip()) return false
-        return billingClient.isReady && productDetailsCache.containsKey(productId)
+        if (!isInstalledFromPlayStore() || !isOnline()) return false
+        val client = billingClient ?: return false
+        return client.isReady && productDetailsCache.containsKey(productId)
     }
 
     fun launchPurchase(activity: Activity, productId: String) {
+        if (!isInstalledFromPlayStore()) {
+            storeStatus = BillingStoreStatus.UNAVAILABLE
+            onStatusMessage("Play Store billing disabled on this store build")
+            return
+        }
         if (!isOnline()) {
             onStatusMessage("Offline: connect to internet to purchase")
-            return
-        }
-        if (productId == PRODUCT_VIP_FOUNDER && isVip()) {
-            onStatusMessage("Ad-Free VIP Pass already active")
-            return
-        }
-        if (shouldUseVipTrialFallback() && productId == PRODUCT_VIP_FOUNDER) {
-            onStatusMessage("Use 24-Hour VIP Trial on this store build")
             return
         }
         if (storeStatus == BillingStoreStatus.UNAVAILABLE) {
             onStatusMessage("Play Store unavailable in this build")
             return
         }
-        if (!billingClient.isReady) {
+        val client = getOrCreateBillingClient()
+        if (client == null || !client.isReady) {
             startBillingConnection()
             onStatusMessage("Connecting to Google Play Store...")
             return
@@ -327,7 +374,7 @@ class MonetizationManager(
             .setProductDetailsParamsList(listOf(productParams))
             .build()
 
-        val result = billingClient.launchBillingFlow(activity, flowParams)
+        val result = client.launchBillingFlow(activity, flowParams)
         if (result.responseCode != BillingClient.BillingResponseCode.OK) {
             onStatusMessage("Purchase canceled")
         }
@@ -355,6 +402,7 @@ class MonetizationManager(
         var rewardEarned = false
         ad.fullScreenContentCallback = object : FullScreenContentCallback() {
             override fun onAdShowedFullScreenContent() {
+                rewardedAdWatchedThisRound = true
                 if (isReviveSlot) reviveRewardedAd = null else supplyDropRewardedAd = null
             }
 
@@ -396,11 +444,21 @@ class MonetizationManager(
         }
     }
 
-    fun maybeShowInterstitial(activity: Activity) {
-        if (isVip() || !isOnline()) return
+    fun maybeShowInterstitial(activity: Activity, watchedRewardedAdInRound: Boolean = false) {
+        roundsSinceLastInterstitial++
+        val skippedForRewarded = watchedRewardedAdInRound || rewardedAdWatchedThisRound
+        rewardedAdWatchedThisRound = false
+
+        if (isVip() || skippedForRewarded || !isOnline()) {
+            preloadAllAdsIfNeeded()
+            return
+        }
 
         val now = System.currentTimeMillis()
-        if (now - lastInterstitialShownAtMs < INTERSTITIAL_COOLDOWN_MS) {
+        val elapsedMs = now - lastInterstitialShownAtMs
+        if (roundsSinceLastInterstitial < MIN_ROUNDS_BETWEEN_INTERSTITIALS ||
+            elapsedMs < INTERSTITIAL_COOLDOWN_MS
+        ) {
             preloadInterstitialAdIfNeeded()
             return
         }
@@ -411,10 +469,12 @@ class MonetizationManager(
             return
         }
 
-        lastInterstitialShownAtMs = now
+        interstitialAd = null
         ad.fullScreenContentCallback = object : FullScreenContentCallback() {
             override fun onAdShowedFullScreenContent() {
                 interstitialAd = null
+                roundsSinceLastInterstitial = 0
+                lastInterstitialShownAtMs = System.currentTimeMillis()
             }
 
             override fun onAdDismissedFullScreenContent() {
@@ -430,14 +490,6 @@ class MonetizationManager(
             }
         }
         ad.show(activity)
-    }
-
-    private fun isNonPlayStoreInstallOrUnsupportedDevice(): Boolean {
-        val installer = getInstallerPackageNameCompat()
-        if (installer != null && installer != PLAY_STORE_PACKAGE) {
-            return true
-        }
-        return !isPlayStoreInstalledCompat()
     }
 
     private fun getInstallerPackageNameCompat(): String? {
@@ -472,8 +524,25 @@ class MonetizationManager(
         }
     }
 
+    private fun getOrCreateBillingClient(): BillingClient? {
+        if (!isInstalledFromPlayStore()) return null
+        val existing = billingClient
+        if (existing != null) return existing
+        val created = BillingClient.newBuilder(appContext)
+            .setListener(this)
+            .enablePendingPurchases(
+                PendingPurchasesParams.newBuilder()
+                    .enableOneTimeProducts()
+                    .build()
+            )
+            .enableAutoServiceReconnection()
+            .build()
+        billingClient = created
+        return created
+    }
+
     private fun startBillingConnection() {
-        if (isNonPlayStoreInstallOrUnsupportedDevice()) {
+        if (!isInstalledFromPlayStore()) {
             storeStatus = BillingStoreStatus.UNAVAILABLE
             mainHandler.post { onStateChanged() }
             return
@@ -482,11 +551,15 @@ class MonetizationManager(
             storeStatus = BillingStoreStatus.OFFLINE
             return
         }
-        if (billingClient.isReady || isConnecting) return
+        val client = getOrCreateBillingClient() ?: run {
+            storeStatus = BillingStoreStatus.UNAVAILABLE
+            return
+        }
+        if (client.isReady || isConnecting) return
         isConnecting = true
         storeStatus = BillingStoreStatus.CONNECTING
 
-        billingClient.startConnection(object : BillingClientStateListener {
+        client.startConnection(object : BillingClientStateListener {
             override fun onBillingSetupFinished(billingResult: BillingResult) {
                 isConnecting = false
                 when (billingResult.responseCode) {
@@ -527,9 +600,10 @@ class MonetizationManager(
     }
 
     private fun queryProductDetails() {
+        val client = billingClient ?: return
+        if (!client.isReady) return
         isQueryingProducts = true
         val products = listOf(
-            PRODUCT_VIP_FOUNDER,
             PRODUCT_SPARKS_10,
             PRODUCT_SPARKS_50,
             PRODUCT_COINS_5000
@@ -545,7 +619,7 @@ class MonetizationManager(
             .build()
 
         // Play Billing 9.1.0 returns QueryProductDetailsResult containing productDetailsList
-        billingClient.queryProductDetailsAsync(params) { billingResult, queryProductDetailsResult ->
+        client.queryProductDetailsAsync(params) { billingResult, queryProductDetailsResult ->
             isQueryingProducts = false
             if (billingResult.responseCode == BillingClient.BillingResponseCode.OK) {
                 for (details in queryProductDetailsResult.productDetailsList.orEmpty()) {
@@ -557,24 +631,18 @@ class MonetizationManager(
     }
 
     private fun queryPurchasesInternal() {
-        if (!billingClient.isReady) return
+        val client = billingClient ?: return
+        if (!client.isReady) return
         val params = QueryPurchasesParams.newBuilder()
             .setProductType(BillingClient.ProductType.INAPP)
             .build()
 
-        billingClient.queryPurchasesAsync(params) { billingResult, purchases ->
+        client.queryPurchasesAsync(params) { billingResult, purchases ->
             if (billingResult.responseCode == BillingClient.BillingResponseCode.OK) {
-                var vipFound = false
                 for (purchase in purchases) {
                     if (purchase.purchaseState == Purchase.PurchaseState.PURCHASED) {
-                        if (purchase.products.contains(PRODUCT_VIP_FOUNDER)) {
-                            vipFound = true
-                        }
                         processPurchase(purchase)
                     }
-                }
-                if (vipFound && !isLifetimeVip()) {
-                    setVipUnlocked(true)
                 }
             }
         }
@@ -613,28 +681,9 @@ class MonetizationManager(
     }
 
     private fun processPurchase(purchase: Purchase) {
-        val isVipProduct = purchase.products.contains(PRODUCT_VIP_FOUNDER)
+        val client = billingClient ?: return
         val hasConsumable = purchase.products.any {
             it == PRODUCT_SPARKS_10 || it == PRODUCT_SPARKS_50 || it == PRODUCT_COINS_5000
-        }
-
-        if (isVipProduct) {
-            setVipUnlocked(true)
-            if (!purchase.isAcknowledged) {
-                val ackParams = AcknowledgePurchaseParams.newBuilder()
-                    .setPurchaseToken(purchase.purchaseToken)
-                    .build()
-                billingClient.acknowledgePurchase(ackParams) { ackResult ->
-                    if (ackResult.responseCode == BillingClient.BillingResponseCode.OK) {
-                        mainHandler.post {
-                            onStateChanged()
-                            onStatusMessage("Founder's VIP Pass activated!")
-                        }
-                    }
-                }
-            } else {
-                mainHandler.post { onStateChanged() }
-            }
         }
 
         if (hasConsumable) {
@@ -642,7 +691,7 @@ class MonetizationManager(
                 .setPurchaseToken(purchase.purchaseToken)
                 .build()
 
-            billingClient.consumeAsync(consumeParams) { consumeResult, _ ->
+            client.consumeAsync(consumeParams) { consumeResult, _ ->
                 if (consumeResult.responseCode == BillingClient.BillingResponseCode.OK) {
                     var coinsDelta = 0
                     var sparksDelta = 0
@@ -669,16 +718,6 @@ class MonetizationManager(
         }
     }
 
-    private fun setVipUnlocked(unlocked: Boolean) {
-        synchronized(stateLock) {
-            prefs.edit().putBoolean(KEY_IS_VIP, unlocked).apply()
-        }
-        if (unlocked) {
-            // VIP removes forced between-run interstitials; opt-in rewarded ads remain active
-            interstitialAd = null
-        }
-    }
-
     private fun creditCurrencyInternal(coinsDelta: Int, sparksDelta: Int) {
         synchronized(stateLock) {
             val prevSparks = prefs.getInt(KEY_SPARKS_BALANCE, 0)
@@ -691,12 +730,20 @@ class MonetizationManager(
     }
 
     private fun preloadAllAdsIfNeeded() {
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            mainHandler.post { preloadAllAdsIfNeeded() }
+            return
+        }
         preloadReviveRewardedAdIfNeeded()
         preloadSupplyDropRewardedAdIfNeeded()
         preloadInterstitialAdIfNeeded()
     }
 
     private fun preloadReviveRewardedAdIfNeeded() {
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            mainHandler.post { preloadReviveRewardedAdIfNeeded() }
+            return
+        }
         if (isLoadingReviveRewarded || reviveRewardedAd != null || !isOnline()) return
         isLoadingReviveRewarded = true
 
@@ -722,6 +769,10 @@ class MonetizationManager(
     }
 
     private fun preloadSupplyDropRewardedAdIfNeeded() {
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            mainHandler.post { preloadSupplyDropRewardedAdIfNeeded() }
+            return
+        }
         if (isLoadingSupplyDropRewarded || supplyDropRewardedAd != null || !isOnline()) return
         isLoadingSupplyDropRewarded = true
 
@@ -747,6 +798,10 @@ class MonetizationManager(
     }
 
     private fun preloadInterstitialAdIfNeeded() {
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            mainHandler.post { preloadInterstitialAdIfNeeded() }
+            return
+        }
         if (isVip() || isLoadingInterstitial || interstitialAd != null || !isOnline()) return
         isLoadingInterstitial = true
 
@@ -773,26 +828,28 @@ class MonetizationManager(
 
     fun destroy() {
         mainHandler.removeCallbacksAndMessages(null)
-        if (billingClient.isReady) {
-            billingClient.endConnection()
+        billingClient?.let { client ->
+            if (client.isReady) {
+                client.endConnection()
+            }
         }
     }
 
     companion object {
-        const val PRODUCT_VIP_FOUNDER = "vip_founder"
         const val PRODUCT_SPARKS_10 = "sparks_10"
         const val PRODUCT_SPARKS_50 = "sparks_50"
         const val PRODUCT_COINS_5000 = "coins_5000"
 
-        const val VIP_TRIAL_REQUIRED_ADS = 3
-        private const val VIP_TRIAL_DURATION_MS = 24L * 60L * 60L * 1000L
-        private const val INTERSTITIAL_COOLDOWN_MS = 45_000L
+        const val VIP_STAMP_REQUIRED_ADS = 5
+        private const val VIP_24H_DURATION_MS = 86_400_000L
+        private const val INTERSTITIAL_COOLDOWN_MS = 75_000L
+        private const val MIN_ROUNDS_BETWEEN_INTERSTITIALS = 2
         private const val PLAY_STORE_PACKAGE = "com.android.vending"
 
         private const val PREFS_NAME = "loopsmith_monetization_v1"
         private const val KEY_IS_VIP = "is_vip_founder"
-        private const val KEY_VIP_TRIAL_AD_COUNT = "vip_trial_ad_count"
-        private const val KEY_VIP_TRIAL_EXPIRES_AT = "vip_trial_expires_at"
+        private const val KEY_VIP_AD_STAMPS = "vipAdStamps"
+        private const val KEY_VIP_EXPIRES_AT = "vipExpiresAtTimestamp"
         private const val KEY_SPARKS_BALANCE = "sparks_balance"
         private const val KEY_EXTRA_COINS = "extra_coins_credited"
     }

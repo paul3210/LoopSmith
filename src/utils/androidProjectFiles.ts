@@ -46,12 +46,12 @@ const FILE_META: Record<
   },
   'ShopScreen.kt': {
     group: 'Core Gameplay (Kotlin)',
-    summary: 'Dedicated full-screen Armory page with Upgrades, live-orbit Skins, Gold VIP Hero shimmer & Free Supply Drop',
+    summary: 'Dedicated full-screen Armory page with Upgrades, live-orbit Skins, 24-Hour VIP Pass (5 ads), Supply Drop & Mega Vault',
     order: 6,
   },
   'MonetizationManager.kt': {
     group: 'Core Gameplay (Kotlin)',
-    summary: 'Play Billing 9.1.0, BuildConfig AdMob IDs (Interstitial, Revive, Supply Drop), and multi-store 24-Hour VIP Trial fallback',
+    summary: 'Play Billing 9.1.0 (Sparks/Coins), BuildConfig AdMob IDs (Interstitial, Revive, General Rewarded), and 5-ad 24-Hour VIP Pass',
     order: 7,
   },
   'build.gradle.kts': {

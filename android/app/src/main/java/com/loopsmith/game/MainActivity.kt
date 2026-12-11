@@ -95,9 +95,9 @@ class MainActivity : ComponentActivity(), MonetizationHost {
         }
     }
 
-    override fun requestPostRunInterstitial() {
+    override fun requestPostRunInterstitial(watchedRewardedAdInRound: Boolean) {
         runOnUiThread {
-            monetizationManager.maybeShowInterstitial(this)
+            monetizationManager.maybeShowInterstitial(this, watchedRewardedAdInRound)
         }
     }
 

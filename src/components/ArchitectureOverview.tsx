@@ -68,7 +68,7 @@ export const ArchitectureOverview: React.FC<ArchitectureOverviewProps> = ({ file
             04. Play Billing 9.1.0, AdMob 25.5.0 & Trail Shop
           </h3>
           <p className="mt-2.5 text-sm text-slate-300 leading-relaxed">
-            MonetizationManager wires Play Billing 9.1.0 (vip_founder + Sparks/Coins packs with sideload/loading status labels) and opt-in AdMob 25.5.0 ads (+150 Coins, Revive, 2x Coins). The Visual Shop renders custom icon badges and Coin-unlockable Trail Glow previews.
+            MonetizationManager wires Play Billing 9.1.0 (Sparks/Coins packs with sideload/loading status labels) and opt-in AdMob 25.5.0 ads (24-Hour VIP Pass, Supply Drop +150, Mega Vault +400, Revive, 2x Coins, Missions). The Visual Shop renders custom icon badges and Coin-unlockable Trail Glow previews.
           </p>
         </div>
       </div>

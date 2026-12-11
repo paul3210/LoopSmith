@@ -304,17 +304,41 @@ const SkinOrbitCanvas: React.FC<SkinOrbitCanvasProps> = ({ skin, equipped }) => 
   return <canvas ref={ref} className="w-full h-[54px] block" />;
 };
 
+function formatVipRemainingLabel(ms: number): string {
+  if (ms <= 0) return '00H 00M REMAINING';
+  if (ms < 60_000) {
+    const secs = Math.max(1, Math.floor(ms / 1000));
+    return `00H 00M ${String(secs).padStart(2, '0')}S REMAINING`;
+  }
+  const totalMinutes = Math.floor(ms / 60_000);
+  const hours = Math.floor(totalMinutes / 60);
+  const mins = totalMinutes % 60;
+  return `${String(hours).padStart(2, '0')}H ${String(mins).padStart(2, '0')}M REMAINING`;
+}
+
+function formatCooldownMmSs(ms: number): string {
+  if (ms <= 0) return '00:00';
+  const totalSecs = Math.max(1, Math.ceil(ms / 1000));
+  const mins = Math.floor(totalSecs / 60);
+  const secs = totalSecs % 60;
+  return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
+}
+
 interface ShopScreenProps {
   totalCoins: number;
   upgradeLevels: Record<ArmoryUpgradeId, number>;
   unlockedSkins: SkinId[];
   equippedSkin: SkinId;
   isVip: boolean;
+  vipAdStamps: number;
+  vipRemainingMs: number;
+  megaVaultCooldownMs: number;
   onClose: () => void;
   onPurchaseUpgrade: (upgrade: ArmoryUpgradeDef) => boolean;
   onSelectSkin: (skin: SkinDef) => 'equipped' | 'unlocked' | 'insufficient';
-  onPurchaseVip: () => boolean;
+  onWatchVipAd: () => { stamps: number; activated: boolean };
   onClaimSupplyDrop: () => number;
+  onClaimMegaVault: () => number;
 }
 
 export const ShopScreen: React.FC<ShopScreenProps> = ({
@@ -323,11 +347,15 @@ export const ShopScreen: React.FC<ShopScreenProps> = ({
   unlockedSkins,
   equippedSkin,
   isVip,
+  vipAdStamps,
+  vipRemainingMs,
+  megaVaultCooldownMs,
   onClose,
   onPurchaseUpgrade,
   onSelectSkin,
-  onPurchaseVip,
+  onWatchVipAd,
   onClaimSupplyDrop,
+  onClaimMegaVault,
 }) => {
   const rootRef = useRef<HTMLDivElement | null>(null);
   const fxCanvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -603,13 +631,21 @@ export const ShopScreen: React.FC<ShopScreenProps> = ({
 
   const handleVipClick = (e: React.MouseEvent<HTMLButtonElement>) => {
     if (isVip) {
-      showBanner('VIP Pass Active — 2x Fever & Gold Star Trail!');
+      showBanner(`VIP Active • ${formatVipRemainingLabel(vipRemainingMs)}`);
       return;
     }
-    const activated = onPurchaseVip();
+    const { stamps, activated } = onWatchVipAd();
     if (activated) {
-      spawnBurstFromEvent(e, '#FFB800', '#00F0FF', 'VIP UNLOCKED!');
+      showBanner('24-Hour VIP Pass Unlocked!');
+      spawnBurstFromEvent(e, '#FFB800', '#34D399', '24H VIP ACTIVE!');
       webSoundEngine.playFeverFanfare();
+    } else {
+      showBanner(`VIP Progress: ${stamps}/5 Ads`);
+      spawnBurstFromEvent(e, '#FFB800', '#00F0FF', `STAMP ${stamps}/5`);
+      webSoundEngine.playPopChime(stamps + 2, 2, false);
+    }
+    if (typeof navigator !== 'undefined' && 'vibrate' in navigator) {
+      navigator.vibrate(22);
     }
   };
 
@@ -619,6 +655,21 @@ export const ShopScreen: React.FC<ShopScreenProps> = ({
     webSoundEngine.playFeverFanfare();
     if (typeof navigator !== 'undefined' && 'vibrate' in navigator) {
       navigator.vibrate(28);
+    }
+  };
+
+  const handleMegaVaultClick = (e: React.MouseEvent<HTMLButtonElement>) => {
+    if (megaVaultCooldownMs > 0) {
+      showBanner(`Mega Vault ready in ${formatCooldownMmSs(megaVaultCooldownMs)}`);
+      return;
+    }
+    const gained = onClaimMegaVault();
+    if (gained > 0) {
+      spawnBurstFromEvent(e, '#34D399', '#FFB800', `+${gained} VAULT!`);
+      webSoundEngine.playFeverFanfare();
+      if (typeof navigator !== 'undefined' && 'vibrate' in navigator) {
+        navigator.vibrate(32);
+      }
     }
   };
 
@@ -936,15 +987,15 @@ export const ShopScreen: React.FC<ShopScreenProps> = ({
         )}
 
         {activeTab === 'VIP_DROPS' && (
-          <div className="grid grid-rows-[1.28fr_0.72fr] gap-2.5 h-full">
-            {/* TOP HERO CARD: Ad-Free VIP Pass (#1E170A to #2B1F0A metallic gold) */}
-            <div className="relative overflow-hidden flex flex-col justify-between rounded-2xl border-2 border-[#FFB800] bg-gradient-to-b from-[#1E170A] to-[#2B1F0A] p-3.5 shadow-[0_0_26px_rgba(255,184,0,0.22),inset_0_1px_0_rgba(255,214,90,0.3)]">
+          <div className="flex flex-col gap-2 h-full overflow-y-auto pr-0.5">
+            {/* TOP HERO CARD: 24-Hour VIP Pass (5 Rewarded Ads = 24H) */}
+            <div className="relative shrink-0 overflow-hidden flex flex-col justify-between gap-2 rounded-2xl border-2 border-[#FFB800] bg-gradient-to-b from-[#1E170A] to-[#2B1F0A] p-3 shadow-[0_0_24px_rgba(255,184,0,0.22),inset_0_1px_0_rgba(255,214,90,0.3)]">
               <div className="pointer-events-none absolute inset-y-0 w-1/2 bg-gradient-to-r from-transparent via-[#FFB800]/25 to-transparent animate-armory-shimmer" />
 
-              <div className="relative z-10 flex items-center justify-between gap-2">
-                <div className="flex items-center gap-2.5">
+              <div className="relative z-10 flex items-start justify-between gap-2">
+                <div className="flex items-center gap-2.5 min-w-0">
                   <div
-                    className="relative w-11 h-11 rounded-xl border border-[#FFB800]/75 flex items-center justify-center text-[#FFB800] shrink-0"
+                    className="relative w-10 h-10 rounded-xl border border-[#FFB800]/75 flex items-center justify-center text-[#FFB800] shrink-0"
                     style={{
                       background: 'radial-gradient(circle, rgba(255,184,0,0.35) 0%, rgba(255,184,0,0.08) 72%)',
                       boxShadow: '0 0 18px rgba(255,184,0,0.32)',
@@ -952,109 +1003,202 @@ export const ShopScreen: React.FC<ShopScreenProps> = ({
                   >
                     <Crown className="w-5 h-5" />
                   </div>
-                  <div>
-                    <h3 className="font-display text-base font-extrabold text-white leading-tight">
-                      Ad-Free VIP Pass
+                  <div className="min-w-0">
+                    <h3 className="font-display text-[15px] font-extrabold text-white leading-tight">
+                      24-Hour VIP Pass
                     </h3>
-                    <div className="text-[9.5px] font-mono font-bold text-[#FFB800]">
-                      ONE-TIME LIFETIME UNLOCK
+                    <div className="text-[9px] font-mono font-bold text-[#FFB800] leading-snug">
+                      WATCH 5 ADS TO UNLOCK FOR 24H
                     </div>
                   </div>
                 </div>
 
-                <span className="px-2 py-1 rounded-full bg-[#FFB800] text-[#090C14] font-mono text-[9px] font-extrabold tracking-wider animate-pulse shrink-0">
-                  {isVip ? 'VIP ACTIVE' : 'BEST VALUE'}
+                <span
+                  className={`px-2 py-1 rounded-full font-mono text-[8.5px] font-extrabold tracking-wider shrink-0 ${
+                    isVip
+                      ? 'bg-[#34D399]/20 border border-[#34D399]/75 text-[#34D399]'
+                      : 'bg-[#FFB800]/20 border border-[#FFB800]/75 text-[#FFB800]'
+                  }`}
+                >
+                  {isVip ? 'VIP ACTIVE' : `LOCKED • ${vipAdStamps}/5 ADS`}
                 </span>
               </div>
 
-              <div className="relative z-10 space-y-1.5 my-0.5">
+              <div className="relative z-10 space-y-1">
                 {[
-                  { Icon: Ban, label: 'Zero Forced Interstitial Ads' },
-                  { Icon: Sparkles, label: 'EMP Pulse (2x Tap Shockwave) + Reflex Slow-Mo' },
+                  { Icon: Ban, label: 'No Forced Interstitials while active' },
+                  { Icon: Sparkles, label: 'EMP Pulse + Reflex Slow' },
                   { Icon: Star, label: 'Orbiting Cyber Drone + Gold Star Trail' },
-                  { Icon: Zap, label: '2x Fever Charge & 3x Fever Coin Magnet' },
+                  { Icon: Zap, label: '2× Fever Charge & 3× Fever Coin Magnet' },
                 ].map(({ Icon, label }) => (
-                  <div key={label} className="flex items-center gap-2 text-[11px] font-semibold text-slate-100 leading-tight">
-                    <span className="w-5 h-5 rounded-md bg-[#FFB800]/16 border border-[#FFB800]/55 flex items-center justify-center text-[#FFB800] shrink-0">
-                      <Icon className="w-3 h-3" />
+                  <div key={label} className="flex items-start gap-2 text-[10.5px] font-semibold text-slate-100 leading-snug">
+                    <span className="w-4.5 h-4.5 mt-0.5 rounded-md bg-[#FFB800]/16 border border-[#FFB800]/55 flex items-center justify-center text-[#FFB800] shrink-0">
+                      <Icon className="w-2.5 h-2.5" />
                     </span>
-                    <span className="truncate">{label}</span>
+                    <span className="whitespace-normal break-words">{label}</span>
                   </div>
                 ))}
               </div>
 
-              <button
-                type="button"
-                onClick={handleVipClick}
-                className={`relative z-10 w-full h-10 rounded-xl font-mono text-xs font-extrabold tracking-wide inline-flex items-center justify-center gap-1.5 transition-transform active:translate-y-0.5 ${
-                  !isVip ? 'animate-pulse' : ''
-                }`}
-                style={
-                  isVip
-                    ? {
-                        backgroundColor: 'rgba(52, 211, 153, 0.2)',
-                        border: '1px solid rgba(52, 211, 153, 0.75)',
-                        color: '#34D399',
-                      }
-                    : {
-                        background: 'linear-gradient(180deg, #FFE07D 0%, #FFB800 100%)',
-                        borderBottom: '3px solid #996A00',
-                        color: '#090C14',
-                        boxShadow: '0 0 20px rgba(255, 184, 0, 0.44)',
-                      }
-                }
-              >
-                {isVip ? (
-                  <>
-                    <Check className="w-4 h-4" />
-                    <span>VIP PASS ACTIVE</span>
-                  </>
-                ) : (
-                  <span>UNLOCK VIP · $1.99</span>
-                )}
-              </button>
-            </div>
-
-            {/* BOTTOM CARD: FREE SUPPLY DROP */}
-            <div className="relative flex flex-col justify-between rounded-2xl border bg-gradient-to-b from-[#0D1322] to-[#141D33] p-3.5 shadow-[inset_0_1px_0_rgba(255,255,255,0.14)] animate-armory-breathe">
-              <div className="flex items-center justify-between gap-2.5">
-                <div className="flex items-center gap-3 min-w-0">
-                  <div
-                    className="relative w-12 h-12 rounded-xl border border-[#00F0FF]/65 flex items-center justify-center text-[#00F0FF] shrink-0"
-                    style={{
-                      background: 'radial-gradient(circle, rgba(0,240,255,0.28) 0%, rgba(0,240,255,0.08) 72%)',
-                      boxShadow: '0 0 16px rgba(0,240,255,0.25)',
-                    }}
-                  >
-                    <PackageOpen className="w-6 h-6 animate-armory-crate" />
-                    <span className="absolute -top-1 -right-1 w-2.5 h-2.5 rounded-full bg-[#FFB800] shadow-[0_0_8px_#FFB800] animate-ping" />
-                  </div>
-                  <div className="min-w-0">
-                    <div className="flex items-center gap-2">
-                      <h3 className="font-display text-sm font-extrabold text-white truncate">
-                        FREE SUPPLY DROP
-                      </h3>
-                    </div>
-                    <div className="mt-0.5 font-mono text-base font-extrabold text-[#FFB800] leading-none">
-                      +150 COINS
-                    </div>
-                    <div className="mt-1 text-[10px] text-slate-300">
-                      Opt-in Rewarded Ad Drop
-                    </div>
-                  </div>
+              <div className="relative z-10 space-y-1.5">
+                <div className="flex items-center justify-between gap-2 font-mono text-[9px] font-bold">
+                  <span className={isVip ? 'text-[#34D399]' : 'text-[#FFB800]'}>
+                    VIP PROGRESS: {vipAdStamps} / 5 ADS
+                  </span>
+                  {isVip && (
+                    <span className="text-[#34D399] tabular-nums">
+                      {formatVipRemainingLabel(vipRemainingMs)}
+                    </span>
+                  )}
                 </div>
 
-                <span className="px-2 py-0.5 rounded-full border border-[#00F0FF]/60 bg-[#00F0FF]/15 text-[#00F0FF] font-mono text-[8.5px] font-bold tracking-wider shrink-0 self-start">
-                  WATCH AD
-                </span>
+                <div className="grid grid-cols-5 gap-1.5">
+                  {Array.from({ length: 5 }, (_, idx) => {
+                    const filled = idx < vipAdStamps;
+                    return (
+                      <div
+                        key={idx}
+                        className="h-2 rounded-full border transition-all duration-300"
+                        style={{
+                          backgroundColor: filled
+                            ? isVip
+                              ? '#34D399'
+                              : '#FFB800'
+                            : 'rgba(18, 24, 42, 0.85)',
+                          borderColor: filled
+                            ? 'rgba(255,255,255,0.6)'
+                            : 'rgba(255,184,0,0.35)',
+                          boxShadow: filled
+                            ? isVip
+                              ? '0 0 8px rgba(52,211,153,0.6)'
+                              : '0 0 8px rgba(255,184,0,0.6)'
+                            : 'none',
+                        }}
+                      />
+                    );
+                  })}
+                </div>
+
+                <button
+                  type="button"
+                  onClick={handleVipClick}
+                  className="w-full h-9 rounded-xl font-mono text-[10.5px] font-extrabold tracking-wide inline-flex items-center justify-center gap-1.5 transition-transform active:translate-y-0.5"
+                  style={
+                    isVip
+                      ? {
+                          backgroundColor: 'rgba(52, 211, 153, 0.18)',
+                          border: '1px solid rgba(52, 211, 153, 0.75)',
+                          color: '#34D399',
+                        }
+                      : {
+                          background: 'linear-gradient(180deg, #FFE07D 0%, #FFB800 100%)',
+                          borderBottom: '3px solid #996A00',
+                          color: '#090C14',
+                          boxShadow: '0 0 18px rgba(255, 184, 0, 0.4)',
+                        }
+                  }
+                >
+                  {isVip ? (
+                    <>
+                      <Check className="w-3.5 h-3.5 shrink-0" />
+                      <span>VIP ACTIVE • {formatVipRemainingLabel(vipRemainingMs)}</span>
+                    </>
+                  ) : (
+                    <span>WATCH AD TO UNLOCK ({vipAdStamps}/5)</span>
+                  )}
+                </button>
+              </div>
+            </div>
+
+            {/* MIDDLE CARD: SUPPLY DROP: +150 COINS (WATCH AD) */}
+            <div className="relative shrink-0 flex flex-col justify-between gap-2 rounded-2xl border border-[#00F0FF]/70 bg-gradient-to-b from-[#0D1322] to-[#141D33] p-3 shadow-[inset_0_1px_0_rgba(255,255,255,0.14)]">
+              <div className="flex items-start gap-2.5">
+                <div
+                  className="relative w-10 h-10 rounded-xl border border-[#00F0FF]/65 flex items-center justify-center text-[#00F0FF] shrink-0"
+                  style={{
+                    background: 'radial-gradient(circle, rgba(0,240,255,0.28) 0%, rgba(0,240,255,0.08) 72%)',
+                    boxShadow: '0 0 14px rgba(0,240,255,0.24)',
+                  }}
+                >
+                  <PackageOpen className="w-5 h-5 animate-armory-crate" />
+                </div>
+                <div className="min-w-0 flex-1">
+                  <h3 className="font-display text-[12.5px] font-extrabold text-white leading-snug whitespace-normal break-words">
+                    SUPPLY DROP: +150 COINS (WATCH AD)
+                  </h3>
+                  <div className="mt-0.5 font-mono text-[9.5px] font-bold text-[#00F0FF]">
+                    INSTANT DROP · NO COOLDOWN
+                  </div>
+                </div>
               </div>
 
               <button
                 type="button"
                 onClick={handleSupplyClick}
-                className="w-full h-10 rounded-xl bg-gradient-to-b from-[#66F6FF] to-[#00F0FF] border-b-[3px] border-[#008C96] text-[#090C14] font-mono text-xs font-extrabold tracking-wider shadow-[0_0_18px_rgba(0,240,255,0.42)] animate-pulse transition-transform active:translate-y-0.5"
+                className="w-full h-9 rounded-xl bg-gradient-to-b from-[#66F6FF] to-[#00F0FF] border-b-[3px] border-[#008C96] text-[#090C14] font-mono text-[10.5px] font-extrabold tracking-wider shadow-[0_0_16px_rgba(0,240,255,0.38)] transition-transform active:translate-y-0.5"
               >
-                CLAIM +150 C
+                CLAIM +150 COINS (WATCH AD)
+              </button>
+            </div>
+
+            {/* BOTTOM CARD: MEGA VAULT: +400 COINS (WATCH AD) with 15-min cooldown */}
+            <div
+              className={`relative shrink-0 flex flex-col justify-between gap-2 rounded-2xl border bg-gradient-to-b from-[#0D1322] to-[#141D33] p-3 shadow-[inset_0_1px_0_rgba(255,255,255,0.14)] ${
+                megaVaultCooldownMs > 0 ? 'border-[#FFB800]/55' : 'border-[#34D399]/80'
+              }`}
+            >
+              <div className="flex items-start gap-2.5">
+                <div
+                  className="relative w-10 h-10 rounded-xl border border-[#FFB800]/65 flex items-center justify-center text-[#FFB800] shrink-0"
+                  style={{
+                    background: 'radial-gradient(circle, rgba(255,184,0,0.28) 0%, rgba(255,184,0,0.08) 72%)',
+                    boxShadow: '0 0 14px rgba(255,184,0,0.24)',
+                  }}
+                >
+                  <PackageOpen className="w-5 h-5" />
+                </div>
+                <div className="min-w-0 flex-1">
+                  <h3 className="font-display text-[12.5px] font-extrabold text-[#FFB800] leading-snug whitespace-normal break-words">
+                    MEGA VAULT: +400 COINS (WATCH AD)
+                  </h3>
+                  <div
+                    className={`mt-0.5 font-mono text-[9.5px] font-bold ${
+                      megaVaultCooldownMs > 0 ? 'text-[#FFB800]' : 'text-[#34D399]'
+                    }`}
+                  >
+                    {megaVaultCooldownMs > 0
+                      ? `COOLDOWN ACTIVE · READY IN ${formatCooldownMmSs(megaVaultCooldownMs)}`
+                      : '15M COOLDOWN · VAULT UNLOCKED!'}
+                  </div>
+                </div>
+              </div>
+
+              <button
+                type="button"
+                onClick={handleMegaVaultClick}
+                className="w-full h-9 rounded-xl font-mono text-[10.5px] font-extrabold tracking-wider inline-flex items-center justify-center gap-1.5 transition-transform active:translate-y-0.5"
+                style={
+                  megaVaultCooldownMs > 0
+                    ? {
+                        backgroundColor: '#1C2538',
+                        border: '1px solid rgba(148,163,184,0.35)',
+                        borderBottom: '3px solid #0E1320',
+                        color: '#94A3B8',
+                      }
+                    : {
+                        background: 'linear-gradient(180deg, #6EE7B7 0%, #34D399 100%)',
+                        borderBottom: '3px solid #047857',
+                        color: '#090C14',
+                        boxShadow: '0 0 16px rgba(52, 211, 153, 0.38)',
+                      }
+                }
+              >
+                {megaVaultCooldownMs > 0 && <Lock className="w-3 h-3 shrink-0" />}
+                <span>
+                  {megaVaultCooldownMs > 0
+                    ? `VAULT COOLDOWN · ${formatCooldownMmSs(megaVaultCooldownMs)}`
+                    : 'CLAIM +400 COINS (WATCH AD)'}
+                </span>
               </button>
             </div>
           </div>

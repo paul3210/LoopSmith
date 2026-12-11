@@ -181,6 +181,7 @@ class ShopScreen(
     private val upgradeBounceTimer = FloatArray(ArmoryUpgrade.entries.size)
     private val skinFlashTimer = FloatArray(TrailGlow.entries.size)
     private var supplyDropBounceTimer = 0f
+    private var megaVaultBounceTimer = 0f
 
     // Hitboxes computed on draw
     private val backRect = RectF()
@@ -190,10 +191,13 @@ class ShopScreen(
     private val upgradeBtnRects = Array(ArmoryUpgrade.entries.size) { RectF() }
     private val skinCardRects = Array(TrailGlow.entries.size) { RectF() }
     private val skinBtnRects = Array(TrailGlow.entries.size) { RectF() }
+    private val skinTryRects = Array(TrailGlow.entries.size) { RectF() }
     private val vipHeroRect = RectF()
-    private val vipCtaRect = RectF()
+    private val vipStampCtaRect = RectF()
     private val dropCardRect = RectF()
     private val dropCtaRect = RectF()
+    private val megaVaultCardRect = RectF()
+    private val megaVaultCtaRect = RectF()
 
     private val particles = ArrayList<ShopParticle>(128)
     private val popups = ArrayList<ShopPopupText>(24)
@@ -222,6 +226,7 @@ class ShopScreen(
         for (i in upgradeBounceTimer.indices) upgradeBounceTimer[i] = 0f
         for (i in skinFlashTimer.indices) skinFlashTimer[i] = 0f
         supplyDropBounceTimer = 0f
+        megaVaultBounceTimer = 0f
     }
 
     fun triggerSupplyDropRewardFX(coinsAdded: Int) {
@@ -243,13 +248,53 @@ class ShopScreen(
         )
     }
 
-    fun triggerVipTrialProgressFX(completedCount: Int, activated24h: Boolean) {
-        val bx = if (!vipCtaRect.isEmpty) vipCtaRect.centerX() else vipHeroRect.centerX()
-        val by = if (!vipCtaRect.isEmpty) vipCtaRect.centerY() else vipHeroRect.centerY()
+    fun triggerMegaVaultRewardFX(coinsAdded: Int) {
+        megaVaultBounceTimer = 0.45f
+        coinSparkleTimer = 0.85f
+        val bx = if (!megaVaultCtaRect.isEmpty) megaVaultCtaRect.centerX() else coinBadgeRect.centerX()
+        val by = if (!megaVaultCtaRect.isEmpty) megaVaultCtaRect.centerY() else coinBadgeRect.centerY()
+        spawnBurst(bx, by, goldColor, emeraldColor, 32)
+        popups.add(
+            ShopPopupText(
+                text = "+$coinsAdded VAULT!",
+                x = bx,
+                y = by - 14f * density,
+                vy = -46f * density,
+                color = goldColor,
+                life = 1.0f,
+                maxLife = 1.0f
+            )
+        )
+    }
+
+    fun triggerVipStampProgressFX(completedCount: Int, activated24h: Boolean) {
+        val bx = if (!vipStampCtaRect.isEmpty) vipStampCtaRect.centerX() else vipHeroRect.centerX()
+        val by = if (!vipStampCtaRect.isEmpty) vipStampCtaRect.centerY() else vipHeroRect.centerY()
         spawnBurst(bx, by, goldColor, if (activated24h) emeraldColor else cyanColor, if (activated24h) 30 else 18)
         popups.add(
             ShopPopupText(
-                text = if (activated24h) "24H VIP ACTIVE!" else "TRIAL $completedCount/3",
+                text = if (activated24h) "24H VIP ACTIVE!" else "STAMP $completedCount/5",
+                x = bx,
+                y = by - 14f * density,
+                vy = -44f * density,
+                color = goldColor,
+                life = 0.95f,
+                maxLife = 0.95f
+            )
+        )
+    }
+
+    fun triggerSkinTrialActivatedFX(skinIndex: Int) {
+        if (skinIndex !in skinFlashTimer.indices) return
+        skinFlashTimer[skinIndex] = 0.55f
+        val skin = TrailGlow.entries[skinIndex]
+        val card = skinCardRects[skinIndex]
+        val bx = if (!card.isEmpty) card.centerX() else coinBadgeRect.centerX()
+        val by = if (!card.isEmpty) card.centerY() else coinBadgeRect.centerY()
+        spawnBurst(bx, by, skin.previewColor, goldColor, 26)
+        popups.add(
+            ShopPopupText(
+                text = "TRIAL ACTIVE!",
                 x = bx,
                 y = by - 14f * density,
                 vy = -44f * density,
@@ -279,6 +324,7 @@ class ShopScreen(
 
         if (coinSparkleTimer > 0f) coinSparkleTimer = max(0f, coinSparkleTimer - dt)
         if (supplyDropBounceTimer > 0f) supplyDropBounceTimer = max(0f, supplyDropBounceTimer - dt)
+        if (megaVaultBounceTimer > 0f) megaVaultBounceTimer = max(0f, megaVaultBounceTimer - dt)
 
         val targetTab = activeTab.ordinal.toFloat()
         tabIndicatorPos += (targetTab - tabIndicatorPos) * min(1f, dt * 16f)
@@ -383,6 +429,12 @@ class ShopScreen(
 
             ShopTab.SKINS -> {
                 for ((idx, skin) in TrailGlow.entries.withIndex()) {
+                    if (!skinTryRects[idx].isEmpty && skinTryRects[idx].contains(x, y)) {
+                        soundManager.playTrailTick(4)
+                        hapticManager.vibrateGraze()
+                        engine.requestTrialSkinFromShop(skin, idx)
+                        return
+                    }
                     if (skinBtnRects[idx].contains(x, y) || skinCardRects[idx].contains(x, y)) {
                         val changed = engine.handleTrailPurchaseOrEquip(skin)
                         if (changed) {
@@ -397,16 +449,22 @@ class ShopScreen(
             }
 
             ShopTab.VIP_DROPS -> {
-                if (vipCtaRect.contains(x, y) || vipHeroRect.contains(x, y)) {
+                if (!vipStampCtaRect.isEmpty && (vipStampCtaRect.contains(x, y) || vipHeroRect.contains(x, y))) {
                     soundManager.playTrailTick(4)
                     hapticManager.vibrateGraze()
-                    engine.requestVipPurchaseFromArmory()
+                    engine.requestVipStampFromArmory()
                     return
                 }
-                if (dropCtaRect.contains(x, y) || dropCardRect.contains(x, y)) {
+                if (!dropCtaRect.isEmpty && (dropCtaRect.contains(x, y) || dropCardRect.contains(x, y))) {
                     soundManager.playTrailTick(5)
                     hapticManager.vibrateGraze()
                     engine.requestSupplyDropFromArmory()
+                    return
+                }
+                if (!megaVaultCtaRect.isEmpty && (megaVaultCtaRect.contains(x, y) || megaVaultCardRect.contains(x, y))) {
+                    soundManager.playTrailTick(6)
+                    hapticManager.vibrateGraze()
+                    engine.requestMegaVaultFromArmory()
                     return
                 }
             }
@@ -963,6 +1021,7 @@ class ShopScreen(
         val cardW = (right - left - gap) * 0.5f
         val cardH = (bottom - top - gap) * 0.5f
         val equippedSkin = engine.getEffectiveEquippedTrail()
+        val rewardReady = engine.isRewardedReady()
 
         for ((idx, skin) in TrailGlow.entries.withIndex()) {
             val col = idx % 2
@@ -973,7 +1032,8 @@ class ShopScreen(
             cardRect.set(cLeft, cTop, cLeft + cardW, cTop + cardH)
 
             val unlocked = engine.isTrailUnlocked(skin)
-            val equipped = equippedSkin == skin
+            val isTrialActive = !unlocked && engine.trialTrail == skin
+            val equipped = unlocked && equippedSkin == skin
             val canAfford = engine.totalCoins >= skin.coinCost
             val flashP = (skinFlashTimer[idx] / 0.48f).coerceIn(0f, 1f)
 
@@ -984,27 +1044,32 @@ class ShopScreen(
                 radius = cardRad,
                 borderColor = when {
                     flashP > 0f -> Color.WHITE
+                    isTrialActive -> goldColor
                     equipped -> cyanColor
                     unlocked || canAfford -> skin.previewColor
                     else -> slateText
                 },
                 borderAlpha = when {
                     flashP > 0f -> (255 * flashP).toInt()
-                    equipped -> 245
+                    isTrialActive || equipped -> 245
                     unlocked || canAfford -> 145
                     else -> 78
                 },
-                strokeWidthDp = if (equipped || flashP > 0f) 1.75f else 1.15f,
-                auraColor = if (equipped) cyanColor else Color.TRANSPARENT
+                strokeWidthDp = if (isTrialActive || equipped || flashP > 0f) 1.75f else 1.15f,
+                auraColor = when {
+                    isTrialActive -> goldColor
+                    equipped -> cyanColor
+                    else -> Color.TRANSPARENT
+                }
             )
 
-            val pad = 10f * density
+            val pad = 9.5f * density
 
-            // Top header: Rarity badge + status dot
+            // Top header: Rarity badge + ACTIVE / TRIAL ACTIVE pill
             val rarityColor = rarityColorFor(skin.rarity)
-            monoPaint.textSize = 8.4f * density
-            val badgeW = monoPaint.measureText(skin.rarity) + 12f * density
-            val badgeH = 16.5f * density
+            monoPaint.textSize = 8.2f * density
+            val badgeW = monoPaint.measureText(skin.rarity) + 11f * density
+            val badgeH = 16f * density
             auxRect.set(cardRect.left + pad, cardRect.top + pad, cardRect.left + pad + badgeW, cardRect.top + pad + badgeH)
             fillPaint.color = withAlpha(rarityColor, 36)
             canvas.drawRoundRect(auxRect, 4.5f * density, 4.5f * density, fillPaint)
@@ -1015,44 +1080,67 @@ class ShopScreen(
             monoPaint.color = rarityColor
             canvas.drawText(skin.rarity, auxRect.centerX(), auxRect.centerY() + 3f * density, monoPaint)
 
-            if (equipped) {
+            if (isTrialActive) {
+                val trialBadge = "TRIAL ACTIVE"
+                monoPaint.textSize = 7.6f * density
+                val tbW = monoPaint.measureText(trialBadge) + 10f * density
+                auxRect.set(
+                    cardRect.right - pad - tbW,
+                    cardRect.top + pad,
+                    cardRect.right - pad,
+                    cardRect.top + pad + badgeH
+                )
+                fillPaint.color = withAlpha(goldColor, 42)
+                canvas.drawRoundRect(auxRect, 4.5f * density, 4.5f * density, fillPaint)
+                strokePaint.color = withAlpha(goldColor, 225)
+                strokePaint.strokeWidth = 1f
+                canvas.drawRoundRect(auxRect, 4.5f * density, 4.5f * density, strokePaint)
+                monoPaint.textAlign = Paint.Align.CENTER
+                monoPaint.color = goldColor
+                canvas.drawText(trialBadge, auxRect.centerX(), auxRect.centerY() + 2.8f * density, monoPaint)
+            } else if (equipped) {
                 monoPaint.textAlign = Paint.Align.RIGHT
-                monoPaint.textSize = 8.4f * density
+                monoPaint.textSize = 8.2f * density
                 monoPaint.color = cyanColor
                 canvas.drawText("ACTIVE", cardRect.right - pad, auxRect.centerY() + 3f * density, monoPaint)
             }
 
             // Enriched live mini-canvas orbital preview
-            val pTop = auxRect.bottom + 7f * density
-            val pHeight = cardH * 0.41f
+            val pTop = auxRect.bottom + 6f * density
+            val pHeight = cardH * 0.355f
             previewRect.set(cardRect.left + pad, pTop, cardRect.right - pad, pTop + pHeight)
             fillPaint.color = bgColor
             canvas.drawRoundRect(previewRect, 10f * density, 10f * density, fillPaint)
-            strokePaint.color = withAlpha(skin.previewColor, 90)
+            strokePaint.color = withAlpha(if (isTrialActive) goldColor else skin.previewColor, 95)
             strokePaint.strokeWidth = 1f
             canvas.drawRoundRect(previewRect, 10f * density, 10f * density, strokePaint)
 
             drawLiveSkinPreview(canvas, previewRect, skin, idx)
 
-            // Skin title & subtitle snugly between preview and CTA
+            // Skin title & subtitle cleanly between preview and CTA stack
             titlePaint.textAlign = Paint.Align.LEFT
-            titlePaint.textSize = 12.8f * density
+            titlePaint.textSize = 12.6f * density
             titlePaint.color = Color.WHITE
-            canvas.drawText(skin.displayName, cardRect.left + pad, previewRect.bottom + 17f * density, titlePaint)
+            canvas.drawText(skin.displayName, cardRect.left + pad, previewRect.bottom + 15.5f * density, titlePaint)
 
             val subLabel = when {
+                isTrialActive -> "1-Run Trial Active"
                 equipped -> "Active Loop Trail"
                 skin == TrailGlow.SOLAR_FLARE_GOLD && engine.isVip() -> "VIP Gold Star Perk"
                 unlocked -> "Unlocked · Ready"
                 else -> "Neon Orbit Trail"
             }
             monoPaint.textAlign = Paint.Align.LEFT
-            monoPaint.textSize = 9f * density
-            monoPaint.color = if (equipped) cyanColor else slateText
-            canvas.drawText(subLabel, cardRect.left + pad, previewRect.bottom + 30f * density, monoPaint)
+            monoPaint.textSize = 8.8f * density
+            monoPaint.color = when {
+                isTrialActive -> goldColor
+                equipped -> cyanColor
+                else -> slateText
+            }
+            canvas.drawText(subLabel, cardRect.left + pad, previewRect.bottom + 27.5f * density, monoPaint)
 
-            // Tactile 3D CTA button
-            val btnH = min(33f * density, cardH * 0.19f)
+            // Primary unlock / equip CTA button anchored to card bottom
+            val btnH = min(31f * density, cardH * 0.145f)
             val btnRect = skinBtnRects[idx]
             btnRect.set(
                 cardRect.left + pad,
@@ -1060,6 +1148,48 @@ class ShopScreen(
                 cardRect.right - pad,
                 cardRect.bottom - pad
             )
+
+            // Optional minimalist "Try 1 Run (Ad)" button above coin unlock button for locked skins
+            val tryH = min(25f * density, cardH * 0.12f)
+            val tryGap = 5f * density
+            if (!unlocked && isTrialActive) {
+                skinTryRects[idx].setEmpty()
+                auxRect.set(
+                    cardRect.left + pad,
+                    btnRect.top - tryGap - tryH,
+                    cardRect.right - pad,
+                    btnRect.top - tryGap
+                )
+                fillPaint.color = withAlpha(goldColor, 34)
+                canvas.drawRoundRect(auxRect, 8f * density, 8f * density, fillPaint)
+                strokePaint.color = withAlpha(goldColor, 215)
+                strokePaint.strokeWidth = 1.1f * density
+                canvas.drawRoundRect(auxRect, 8f * density, 8f * density, strokePaint)
+                monoPaint.textAlign = Paint.Align.CENTER
+                monoPaint.textSize = 8.6f * density
+                monoPaint.color = goldColor
+                canvas.drawText("✓ TRIAL ACTIVE · 1 RUN", auxRect.centerX(), auxRect.centerY() + 3f * density, monoPaint)
+            } else if (!unlocked && rewardReady) {
+                val tryRect = skinTryRects[idx]
+                tryRect.set(
+                    cardRect.left + pad,
+                    btnRect.top - tryGap - tryH,
+                    cardRect.right - pad,
+                    btnRect.top - tryGap
+                )
+                fillPaint.color = Color.argb(215, 11, 17, 32)
+                canvas.drawRoundRect(tryRect, 8f * density, 8f * density, fillPaint)
+                strokePaint.color = withAlpha(skin.previewColor, 195)
+                strokePaint.strokeWidth = 1.15f * density
+                canvas.drawRoundRect(tryRect, 8f * density, 8f * density, strokePaint)
+
+                monoPaint.textAlign = Paint.Align.CENTER
+                monoPaint.textSize = 8.8f * density
+                monoPaint.color = skin.previewColor
+                canvas.drawText("▶ Try 1 Run (Ad)", tryRect.centerX(), tryRect.centerY() + 3.1f * density, monoPaint)
+            } else {
+                skinTryRects[idx].setEmpty()
+            }
 
             val btnLabel = when {
                 equipped -> "✓ EQUIPPED"
@@ -1197,26 +1327,25 @@ class ShopScreen(
         bottom: Float,
         engine: LoopEngine
     ) {
-        val gap = 10f * density
-        val totalH = bottom - top - gap
-        val heroH = totalH * 0.615f
-        val dropH = totalH - heroH
+        val gap = 9f * density
+        val totalH = bottom - top - gap * 2f
+        val heroH = totalH * 0.50f
+        val dropH = (totalH - heroH) * 0.5f
 
         val vip = engine.isVip()
-        val trialActive = engine.isVipTrialActive() && !engine.isLifetimeVip()
-        val trialFallback = engine.shouldUseVipTrialFallback()
-        val trialCount = engine.getVipTrialAdCount()
+        val stamps = engine.getVipAdStamps()
+        val rewardReady = engine.isRewardedReady()
 
-        // TOP HERO CARD — Ad-Free VIP Pass (#1E170A to #2B1F0A dark-gold metallic gradient)
+        // TOP HERO CARD — 24-HOUR VIP PASS (5 Rewarded Ads = 24H Full VIP)
         vipHeroRect.set(left, top, right, top + heroH)
-        val heroRad = 16f * density
+        val heroRad = 15f * density
         drawObsidianCardShell(
             canvas = canvas,
             bounds = vipHeroRect,
             radius = heroRad,
             borderColor = goldColor,
-            borderAlpha = if (vip) 245 else 215,
-            strokeWidthDp = 1.6f,
+            borderAlpha = if (vip) 245 else 205,
+            strokeWidthDp = 1.55f,
             topColor = vipTopColor,
             botColor = vipBotColor,
             auraColor = goldColor
@@ -1239,7 +1368,7 @@ class ShopScreen(
                 vipHeroRect.bottom,
                 intArrayOf(
                     Color.TRANSPARENT,
-                    withAlpha(goldColor, 56),
+                    withAlpha(goldColor, 52),
                     Color.TRANSPARENT
                 ),
                 null,
@@ -1250,263 +1379,412 @@ class ShopScreen(
             canvas.restore()
         }
 
-        // BEST VALUE / 24H TRIAL / VIP ACTIVE pill top-right
+        // Top-right status pill
         val badgePulse = 0.88f + 0.12f * sin(timeSec * 4.5f)
-        monoPaint.textSize = 9f * density
-        val badgeLabel = when {
-            vip -> "VIP ACTIVE"
-            trialFallback -> "24H TRIAL"
-            else -> "BEST VALUE"
-        }
-        val badgeW = monoPaint.measureText(badgeLabel) + 16f * density
-        val badgeH = 21f * density
+        monoPaint.textSize = 8.4f * density
+        val badgeLabel = if (vip) "VIP ACTIVE" else "LOCKED • $stamps/5 ADS"
+        val badgeW = monoPaint.measureText(badgeLabel) + 14f * density
+        val badgeH = 20f * density
         auxRect.set(
-            vipHeroRect.right - 13f * density - badgeW,
-            vipHeroRect.top + 13f * density,
-            vipHeroRect.right - 13f * density,
-            vipHeroRect.top + 13f * density + badgeH
+            vipHeroRect.right - 12f * density - badgeW,
+            vipHeroRect.top + 11f * density,
+            vipHeroRect.right - 12f * density,
+            vipHeroRect.top + 11f * density + badgeH
         )
-        fillPaint.color = withAlpha(goldColor, (52 * badgePulse).toInt())
+        val badgeAccent = if (vip) emeraldColor else goldColor
+        fillPaint.color = withAlpha(badgeAccent, (48 * badgePulse).toInt())
         canvas.drawRoundRect(auxRect, badgeH * 0.5f, badgeH * 0.5f, fillPaint)
-        strokePaint.color = withAlpha(goldColor, (225 * badgePulse).toInt())
+        strokePaint.color = withAlpha(badgeAccent, (220 * badgePulse).toInt())
         strokePaint.strokeWidth = 1f * density
         canvas.drawRoundRect(auxRect, badgeH * 0.5f, badgeH * 0.5f, strokePaint)
         monoPaint.textAlign = Paint.Align.CENTER
-        monoPaint.color = goldColor
-        canvas.drawText(badgeLabel, auxRect.centerX(), auxRect.centerY() + 3.2f * density, monoPaint)
+        monoPaint.color = badgeAccent
+        canvas.drawText(badgeLabel, auxRect.centerX(), auxRect.centerY() + 3f * density, monoPaint)
 
-        // Glowing crown emblem with radiant rays
-        val crownX = vipHeroRect.left + 32f * density
-        val crownY = vipHeroRect.top + 32f * density
+        // Glowing crown emblem
+        val crownX = vipHeroRect.left + 29f * density
+        val crownY = vipHeroRect.top + 28f * density
         fillPaint.shader = RadialGradient(
             crownX,
             crownY,
-            24f * density,
-            withAlpha(goldColor, 95),
+            21f * density,
+            withAlpha(goldColor, 90),
             withAlpha(goldColor, 0),
             Shader.TileMode.CLAMP
         )
-        canvas.drawCircle(crownX, crownY, 24f * density, fillPaint)
+        canvas.drawCircle(crownX, crownY, 21f * density, fillPaint)
         fillPaint.shader = null
+        drawCrownVectorIcon(canvas, crownX, crownY, 11f * density, goldColor)
 
-        strokePaint.color = withAlpha(goldColor, 145)
-        strokePaint.strokeWidth = 1.2f * density
-        for (ray in 0 until 8) {
-            val a = ray * (PI.toFloat() / 4f) + timeSec * 0.45f
-            val rIn = 15f * density
-            val rOut = 20f * density
-            canvas.drawLine(
-                crownX + cos(a) * rIn,
-                crownY + sin(a) * rIn,
-                crownX + cos(a) * rOut,
-                crownY + sin(a) * rOut,
-                strokePaint
-            )
-        }
-        drawCrownVectorIcon(canvas, crownX, crownY, 12f * density, goldColor)
-
+        val headerLeft = vipHeroRect.left + 50f * density
+        val headerMaxW = (auxRect.left - 8f * density - headerLeft).coerceAtLeast(80f * density)
         titlePaint.textAlign = Paint.Align.LEFT
-        titlePaint.textSize = 17.5f * density
         titlePaint.color = Color.WHITE
-        canvas.drawText("Ad-Free VIP Pass", vipHeroRect.left + 58f * density, vipHeroRect.top + 31f * density, titlePaint)
+        drawFittedSingleLineText(
+            canvas = canvas,
+            text = "24-Hour VIP Pass",
+            x = headerLeft,
+            y = vipHeroRect.top + 27f * density,
+            maxWidth = headerMaxW,
+            baseSizeSp = 15.8f,
+            minSizeSp = 10.6f,
+            paint = titlePaint
+        )
 
-        monoPaint.textAlign = Paint.Align.LEFT
-        monoPaint.textSize = 9.2f * density
-        monoPaint.color = goldColor
-        val subtitleLabel = when {
-            trialActive -> "24H VIP TRIAL · ${engine.getVipTrialRemainingLabel()} LEFT"
-            vip -> "ONE-TIME LIFETIME UNLOCK"
-            trialFallback -> "MULTI-STORE VIP TRIAL · 24 HOURS"
-            else -> "ONE-TIME LIFETIME UNLOCK"
+        val countdownLabel = engine.getVipCountdownLabel()
+        val subtitleLabel = if (vip) {
+            "VIP ACTIVE • $countdownLabel"
+        } else {
+            "WATCH 5 ADS TO UNLOCK FOR 24H"
         }
-        canvas.drawText(
-            subtitleLabel,
-            vipHeroRect.left + 58f * density,
-            vipHeroRect.top + 46f * density,
-            monoPaint
+        monoPaint.textAlign = Paint.Align.LEFT
+        monoPaint.color = if (vip) emeraldColor else goldColor
+        drawFittedSingleLineText(
+            canvas = canvas,
+            text = subtitleLabel,
+            x = headerLeft,
+            y = vipHeroRect.top + 42f * density,
+            maxWidth = headerMaxW,
+            baseSizeSp = 8.9f,
+            minSizeSp = 6.8f,
+            paint = monoPaint
         )
 
-        // 4 compact icon-backed perk rows
-        val ctaH = min(40f * density, heroH * 0.19f)
-        vipCtaRect.set(
-            vipHeroRect.left + 13f * density,
-            vipHeroRect.bottom - 12f * density - ctaH,
-            vipHeroRect.right - 13f * density,
-            vipHeroRect.bottom - 12f * density
-        )
+        // Bottom controls inside Gold Card: 5-segment progress meter + single primary CTA
+        val innerPad = 12f * density
+        val btnH = min(38f * density, heroH * 0.145f)
+        val stampBtnBottom = vipHeroRect.bottom - 11f * density
+        val stampBtnTop = stampBtnBottom - btnH
+        val meterBarH = 9f * density
+        val meterBarBottom = stampBtnTop - 9f * density
+        val meterBarTop = meterBarBottom - meterBarH
+        val meterLabelY = meterBarTop - 5f * density
 
-        val perksTop = vipHeroRect.top + 56f * density
-        val perksBottom = vipCtaRect.top - 8f * density
-        val rowH = (perksBottom - perksTop) / 4f
+        // 4 exact VIP perk rows between header and 5-segment progress meter
+        val perksTop = vipHeroRect.top + 52f * density
+        val perksBottom = meterLabelY - 12f * density
+        val rowH = max(16f * density, (perksBottom - perksTop) / 4f)
         val perkLabels = arrayOf(
-            "Zero Forced Interstitial Ads",
-            "EMP Pulse (2x Tap Shockwave) + Reflex Slow-Mo",
+            "No Forced Interstitials while active",
+            "EMP Pulse + Reflex Slow",
             "Orbiting Cyber Drone + Gold Star Trail",
-            "2x Fever Charge & 3x Fever Coin Magnet"
+            "2× Fever Charge & 3× Fever Coin Magnet"
         )
         for (i in 0 until 4) {
             val rowCy = perksTop + rowH * (i + 0.5f)
-            val iconCx = vipHeroRect.left + 24f * density
-            val boxHalf = min(9.5f * density, rowH * 0.38f)
-            auxRect.set(
-                iconCx - boxHalf,
-                rowCy - boxHalf,
-                iconCx + boxHalf,
-                rowCy + boxHalf
-            )
+            val iconCx = vipHeroRect.left + 21f * density
+            val boxHalf = min(8.6f * density, rowH * 0.36f)
+            auxRect.set(iconCx - boxHalf, rowCy - boxHalf, iconCx + boxHalf, rowCy + boxHalf)
             fillPaint.color = withAlpha(goldColor, 34)
-            canvas.drawRoundRect(auxRect, 5.5f * density, 5.5f * density, fillPaint)
+            canvas.drawRoundRect(auxRect, 5f * density, 5f * density, fillPaint)
             strokePaint.color = withAlpha(goldColor, 145)
             strokePaint.strokeWidth = 1f
-            canvas.drawRoundRect(auxRect, 5.5f * density, 5.5f * density, strokePaint)
+            canvas.drawRoundRect(auxRect, 5f * density, 5f * density, strokePaint)
 
             drawVipPerkVectorIcon(canvas, i, iconCx, rowCy, boxHalf * 0.54f)
 
             val textX = iconCx + boxHalf + 8f * density
-            val maxTextW = (vipHeroRect.right - 12f * density - textX).coerceAtLeast(80f * density)
-            var labelSize = 11.2f * density
+            val maxTextW = (vipHeroRect.right - innerPad - textX).coerceAtLeast(80f * density)
             titlePaint.textAlign = Paint.Align.LEFT
-            titlePaint.textSize = labelSize
-            val measured = titlePaint.measureText(perkLabels[i])
-            if (measured > maxTextW) {
-                labelSize *= (maxTextW / measured)
-                titlePaint.textSize = labelSize
-            }
             titlePaint.color = Color.rgb(241, 245, 249)
-            canvas.drawText(perkLabels[i], textX, rowCy + labelSize * 0.35f, titlePaint)
+            drawFittedSingleLineText(
+                canvas = canvas,
+                text = perkLabels[i],
+                x = textX,
+                y = rowCy + 3.6f * density,
+                maxWidth = maxTextW,
+                baseSizeSp = 11.2f,
+                minSizeSp = 8.4f,
+                paint = titlePaint
+            )
         }
 
-        // VIP CTA — Play Billing price on Google Play, or 24-Hour VIP Trial (Watch 3 Ads) on multi-store builds
-        val vipPriceLabel = engine.getPriceLabel(MonetizationManager.PRODUCT_VIP_FOUNDER, "$1.99")
-        val vipCtaText = when {
-            trialActive -> "✓ 24H VIP TRIAL ACTIVE"
-            vip -> "✓ VIP PASS ACTIVE"
-            trialFallback -> "24-Hour VIP Trial — Watch 3 Ads ($trialCount/3)"
-            else -> "UNLOCK VIP · $vipPriceLabel"
-        }
-        drawTactileBevelButton(
+        // 5-segment VIP progress meter ("VIP PROGRESS: X / 5 ADS")
+        monoPaint.textAlign = Paint.Align.LEFT
+        monoPaint.color = if (vip) emeraldColor else goldColor
+        drawFittedSingleLineText(
             canvas = canvas,
-            bounds = vipCtaRect,
-            label = vipCtaText,
-            isAffordable = !vip,
-            isActiveBadge = false,
-            isMaxed = vip,
-            accentColor = goldColor,
-            showLockWhenUnaffordable = false,
-            pulsePhase = 0.4f
+            text = "VIP PROGRESS: $stamps / 5 ADS",
+            x = vipHeroRect.left + innerPad,
+            y = meterLabelY,
+            maxWidth = vipHeroRect.width() * 0.62f,
+            baseSizeSp = 9.2f,
+            minSizeSp = 7.4f,
+            paint = monoPaint
         )
+        if (vip) {
+            monoPaint.textAlign = Paint.Align.RIGHT
+            monoPaint.textSize = 9.0f * density
+            monoPaint.color = emeraldColor
+            canvas.drawText(
+                countdownLabel,
+                vipHeroRect.right - innerPad,
+                meterLabelY,
+                monoPaint
+            )
+        }
 
-        // BOTTOM CARD — FREE SUPPLY DROP
+        val segGap = 6f * density
+        val segTotalW = vipHeroRect.width() - innerPad * 2f
+        val segW = (segTotalW - segGap * 4f) / 5f
+        for (s in 0 until 5) {
+            val sLeft = vipHeroRect.left + innerPad + s * (segW + segGap)
+            auxRect.set(sLeft, meterBarTop, sLeft + segW, meterBarBottom)
+            val filled = s < stamps
+            fillPaint.color = when {
+                filled && vip -> emeraldColor
+                filled -> goldColor
+                else -> Color.argb(175, 18, 24, 42)
+            }
+            canvas.drawRoundRect(auxRect, meterBarH * 0.45f, meterBarH * 0.45f, fillPaint)
+            strokePaint.color = if (filled) Color.argb(145, 255, 255, 255) else withAlpha(goldColor, 80)
+            strokePaint.strokeWidth = 0.9f * density
+            canvas.drawRoundRect(auxRect, meterBarH * 0.45f, meterBarH * 0.45f, strokePaint)
+        }
+
+        // Single primary button ("WATCH AD TO UNLOCK (X/5)" or live "VIP ACTIVE • 23H 59M LEFT")
+        vipStampCtaRect.set(vipHeroRect.left + innerPad, stampBtnTop, vipHeroRect.right - innerPad, stampBtnBottom)
+        when {
+            vip -> {
+                drawTactileBevelButton(
+                    canvas = canvas,
+                    bounds = vipStampCtaRect,
+                    label = "VIP ACTIVE • $countdownLabel",
+                    isAffordable = false,
+                    isActiveBadge = false,
+                    isMaxed = true,
+                    accentColor = emeraldColor,
+                    showLockWhenUnaffordable = false
+                )
+                vipStampCtaRect.setEmpty()
+            }
+            rewardReady -> {
+                drawTactileBevelButton(
+                    canvas = canvas,
+                    bounds = vipStampCtaRect,
+                    label = "WATCH AD TO UNLOCK ($stamps/5)",
+                    isAffordable = true,
+                    isActiveBadge = false,
+                    isMaxed = false,
+                    accentColor = goldColor,
+                    showLockWhenUnaffordable = false,
+                    pulsePhase = 0.4f
+                )
+            }
+            else -> {
+                vipStampCtaRect.setEmpty()
+                fillPaint.color = Color.argb(165, 20, 25, 40)
+                canvas.drawRoundRect(
+                    RectF(vipHeroRect.left + innerPad, stampBtnTop, vipHeroRect.right - innerPad, stampBtnBottom),
+                    9f * density,
+                    9f * density,
+                    fillPaint
+                )
+                monoPaint.textAlign = Paint.Align.CENTER
+                monoPaint.textSize = 9.4f * density
+                monoPaint.color = slateText
+                canvas.drawText(
+                    "REWARDED AD LOADING... ($stamps/5)",
+                    vipHeroRect.centerX(),
+                    (stampBtnTop + stampBtnBottom) * 0.5f + 3.4f * density,
+                    monoPaint
+                )
+            }
+        }
+
+        // CARD 2 — SUPPLY DROP: +150 COINS (WATCH AD)
         val dropTop = vipHeroRect.bottom + gap
         dropCardRect.set(left, dropTop, right, dropTop + dropH)
         val dropBounceP = (supplyDropBounceTimer / 0.42f).coerceIn(0f, 1f)
-        val dropScale = if (dropBounceP > 0f) 1f + 0.045f * sin(dropBounceP * PI.toFloat() * 1.5f) * dropBounceP else 1f
+        val dropScale = if (dropBounceP > 0f) 1f + 0.04f * sin(dropBounceP * PI.toFloat() * 1.5f) * dropBounceP else 1f
 
         canvas.save()
         canvas.scale(dropScale, dropScale, dropCardRect.centerX(), dropCardRect.centerY())
-
-        val dropRad = 16f * density
-        val breatheAlpha = (145 + 95 * sin(timeSec * 3.2f)).toInt().coerceIn(100, 245)
         drawObsidianCardShell(
             canvas = canvas,
             bounds = dropCardRect,
-            radius = dropRad,
+            radius = 14f * density,
             borderColor = cyanColor,
-            borderAlpha = breatheAlpha,
-            strokeWidthDp = 1.5f,
+            borderAlpha = (155 + 80 * sin(timeSec * 3.1f)).toInt().coerceIn(110, 240),
+            strokeWidthDp = 1.45f,
             auraColor = cyanColor
         )
 
-        // Left animated supply crate + coin-burst graphic
-        val crateCx = dropCardRect.left + 40f * density
-        val crateCy = dropCardRect.top + (dropH - 48f * density) * 0.5f + 4f * density
-        val bobY = sin(timeSec * 3.1f) * 3f * density
+        val dropBtnH = min(36f * density, dropH * 0.34f)
+        val crateCx1 = dropCardRect.left + 32f * density
+        val crateCy1 = dropCardRect.top + (dropH - dropBtnH - 12f * density) * 0.5f + 4f * density
+        val bobY1 = sin(timeSec * 3.1f) * 2.2f * density
+        drawSupplyCrateIcon(canvas, crateCx1, crateCy1 + bobY1, 13f * density)
 
-        fillPaint.shader = RadialGradient(
-            crateCx,
-            crateCy + bobY,
-            26f * density,
-            withAlpha(cyanColor, 85),
-            withAlpha(cyanColor, 0),
-            Shader.TileMode.CLAMP
-        )
-        canvas.drawCircle(crateCx, crateCy + bobY, 26f * density, fillPaint)
-        fillPaint.shader = null
-
-        // Orbiting coin sparks around crate
-        for (c in 0 until 4) {
-            val ang = timeSec * 2.2f + c * (PI.toFloat() * 0.5f)
-            val cxOrb = crateCx + cos(ang) * 21f * density
-            val cyOrb = crateCy + bobY + sin(ang) * 14f * density
-            fillPaint.color = if (c % 2 == 0) goldColor else cyanColor
-            canvas.drawCircle(cxOrb, cyOrb, 2.2f * density, fillPaint)
-        }
-        drawSupplyCrateIcon(canvas, crateCx, crateCy + bobY, 15f * density)
-
-        val infoLeft = dropCardRect.left + 74f * density
-        val headerY = dropCardRect.top + 26f * density
+        val infoLeft1 = dropCardRect.left + 58f * density
+        val maxInfoW1 = (dropCardRect.right - innerPad - infoLeft1).coerceAtLeast(100f * density)
         titlePaint.textAlign = Paint.Align.LEFT
-        titlePaint.textSize = 14.5f * density
         titlePaint.color = Color.WHITE
-        canvas.drawText("FREE SUPPLY DROP", infoLeft, headerY, titlePaint)
-
-        // WATCH AD pill tag on top-right (always requires rewarded ad even for VIP)
-        val tagText = "WATCH AD"
-        monoPaint.textSize = 8.4f * density
-        val tagW = monoPaint.measureText(tagText) + 12f * density
-        val tagH = 17f * density
-        auxRect.set(
-            dropCardRect.right - 13f * density - tagW,
-            headerY - 12f * density,
-            dropCardRect.right - 13f * density,
-            headerY - 12f * density + tagH
-        )
-        fillPaint.color = withAlpha(cyanColor, 34)
-        canvas.drawRoundRect(auxRect, tagH * 0.5f, tagH * 0.5f, fillPaint)
-        strokePaint.color = withAlpha(cyanColor, 165)
-        strokePaint.strokeWidth = 1f
-        canvas.drawRoundRect(auxRect, tagH * 0.5f, tagH * 0.5f, strokePaint)
-        monoPaint.textAlign = Paint.Align.CENTER
-        monoPaint.color = cyanColor
-        canvas.drawText(tagText, auxRect.centerX(), auxRect.centerY() + 3f * density, monoPaint)
-
-        // Bold +150 COINS gold callout
-        monoPaint.textAlign = Paint.Align.LEFT
-        monoPaint.textSize = 16f * density
-        monoPaint.color = goldColor
-        canvas.drawText("+150 COINS", infoLeft, headerY + 21f * density, monoPaint)
-
-        titlePaint.textAlign = Paint.Align.LEFT
-        titlePaint.textSize = 10.5f * density
-        titlePaint.color = slateText
-        canvas.drawText(
-            "Rewarded AdMob drop",
-            infoLeft,
-            headerY + 35f * density,
-            titlePaint
-        )
-
-        val dropBtnH = min(40f * density, dropH * 0.28f)
-        dropCtaRect.set(
-            dropCardRect.left + 13f * density,
-            dropCardRect.bottom - 13f * density - dropBtnH,
-            dropCardRect.right - 13f * density,
-            dropCardRect.bottom - 13f * density
-        )
-
-        drawTactileBevelButton(
+        drawFittedSingleLineText(
             canvas = canvas,
-            bounds = dropCtaRect,
-            label = "CLAIM +150 C",
-            isAffordable = true,
-            isActiveBadge = false,
-            isMaxed = false,
-            accentColor = cyanColor,
-            showLockWhenUnaffordable = false,
-            pulsePhase = 1.6f
+            text = "SUPPLY DROP: +150 COINS (WATCH AD)",
+            x = infoLeft1,
+            y = dropCardRect.top + 24f * density,
+            maxWidth = maxInfoW1,
+            baseSizeSp = 12.6f,
+            minSizeSp = 9.2f,
+            paint = titlePaint
         )
 
+        monoPaint.textAlign = Paint.Align.LEFT
+        monoPaint.color = cyanColor
+        drawFittedSingleLineText(
+            canvas = canvas,
+            text = if (rewardReady) "INSTANT DROP · NO COOLDOWN" else "SUPPLY DROP AD LOADING...",
+            x = infoLeft1,
+            y = dropCardRect.top + 40f * density,
+            maxWidth = maxInfoW1,
+            baseSizeSp = 9.4f,
+            minSizeSp = 7.6f,
+            paint = monoPaint
+        )
+
+        if (rewardReady) {
+            dropCtaRect.set(
+                dropCardRect.left + innerPad,
+                dropCardRect.bottom - 10f * density - dropBtnH,
+                dropCardRect.right - innerPad,
+                dropCardRect.bottom - 10f * density
+            )
+            drawTactileBevelButton(
+                canvas = canvas,
+                bounds = dropCtaRect,
+                label = "CLAIM +150 COINS (WATCH AD)",
+                isAffordable = true,
+                isActiveBadge = false,
+                isMaxed = false,
+                accentColor = cyanColor,
+                showLockWhenUnaffordable = false,
+                pulsePhase = 1.6f
+            )
+        } else {
+            dropCtaRect.setEmpty()
+        }
         canvas.restore()
+
+        // CARD 3 — MEGA VAULT: +400 COINS (WATCH AD) with 15-min cooldown
+        val vaultTop = dropCardRect.bottom + gap
+        megaVaultCardRect.set(left, vaultTop, right, vaultTop + dropH)
+        val vaultBounceP = (megaVaultBounceTimer / 0.45f).coerceIn(0f, 1f)
+        val vaultScale = if (vaultBounceP > 0f) 1f + 0.04f * sin(vaultBounceP * PI.toFloat() * 1.5f) * vaultBounceP else 1f
+
+        val vaultCooldownMs = engine.getMegaVaultCooldownRemainingMs()
+        val vaultOnCooldown = vaultCooldownMs > 0L
+        val vaultAccent = if (vaultOnCooldown) Color.rgb(148, 163, 184) else emeraldColor
+
+        canvas.save()
+        canvas.scale(vaultScale, vaultScale, megaVaultCardRect.centerX(), megaVaultCardRect.centerY())
+        drawObsidianCardShell(
+            canvas = canvas,
+            bounds = megaVaultCardRect,
+            radius = 14f * density,
+            borderColor = if (vaultOnCooldown) goldColor else emeraldColor,
+            borderAlpha = if (vaultOnCooldown) 135 else 220,
+            strokeWidthDp = 1.45f,
+            auraColor = if (vaultOnCooldown) Color.TRANSPARENT else emeraldColor
+        )
+
+        val crateCx2 = megaVaultCardRect.left + 32f * density
+        val crateCy2 = megaVaultCardRect.top + (dropH - dropBtnH - 12f * density) * 0.5f + 4f * density
+        val bobY2 = sin(timeSec * 2.7f + 1.1f) * 2.2f * density
+        drawSupplyCrateIcon(canvas, crateCx2, crateCy2 + bobY2, 13f * density)
+
+        val infoLeft2 = megaVaultCardRect.left + 58f * density
+        val maxInfoW2 = (megaVaultCardRect.right - innerPad - infoLeft2).coerceAtLeast(100f * density)
+        titlePaint.textAlign = Paint.Align.LEFT
+        titlePaint.color = goldColor
+        drawFittedSingleLineText(
+            canvas = canvas,
+            text = "MEGA VAULT: +400 COINS (WATCH AD)",
+            x = infoLeft2,
+            y = megaVaultCardRect.top + 24f * density,
+            maxWidth = maxInfoW2,
+            baseSizeSp = 12.6f,
+            minSizeSp = 9.2f,
+            paint = titlePaint
+        )
+
+        monoPaint.textAlign = Paint.Align.LEFT
+        monoPaint.color = if (vaultOnCooldown) goldColor else emeraldColor
+        val vaultSub = when {
+            vaultOnCooldown -> "COOLDOWN ACTIVE · READY IN ${engine.getMegaVaultCooldownLabel()}"
+            rewardReady -> "15M COOLDOWN · VAULT UNLOCKED!"
+            else -> "15M COOLDOWN · AD LOADING..."
+        }
+        drawFittedSingleLineText(
+            canvas = canvas,
+            text = vaultSub,
+            x = infoLeft2,
+            y = megaVaultCardRect.top + 40f * density,
+            maxWidth = maxInfoW2,
+            baseSizeSp = 9.4f,
+            minSizeSp = 7.6f,
+            paint = monoPaint
+        )
+
+        megaVaultCtaRect.set(
+            megaVaultCardRect.left + innerPad,
+            megaVaultCardRect.bottom - 10f * density - dropBtnH,
+            megaVaultCardRect.right - innerPad,
+            megaVaultCardRect.bottom - 10f * density
+        )
+        when {
+            vaultOnCooldown -> {
+                drawTactileBevelButton(
+                    canvas = canvas,
+                    bounds = megaVaultCtaRect,
+                    label = "VAULT COOLDOWN · ${engine.getMegaVaultCooldownLabel()}",
+                    isAffordable = false,
+                    isActiveBadge = false,
+                    isMaxed = false,
+                    accentColor = goldColor,
+                    showLockWhenUnaffordable = true
+                )
+                megaVaultCtaRect.setEmpty()
+            }
+            rewardReady -> {
+                drawTactileBevelButton(
+                    canvas = canvas,
+                    bounds = megaVaultCtaRect,
+                    label = "CLAIM +400 COINS (WATCH AD)",
+                    isAffordable = true,
+                    isActiveBadge = false,
+                    isMaxed = false,
+                    accentColor = vaultAccent,
+                    showLockWhenUnaffordable = false,
+                    pulsePhase = 2.1f
+                )
+            }
+            else -> {
+                megaVaultCtaRect.setEmpty()
+            }
+        }
+        canvas.restore()
+    }
+
+    private fun drawFittedSingleLineText(
+        canvas: Canvas,
+        text: String,
+        x: Float,
+        y: Float,
+        maxWidth: Float,
+        baseSizeSp: Float,
+        minSizeSp: Float,
+        paint: Paint
+    ) {
+        var sizePx = baseSizeSp * density
+        paint.textSize = sizePx
+        val measured = paint.measureText(text)
+        if (measured > maxWidth && measured > 0f) {
+            sizePx = max(minSizeSp * density, sizePx * (maxWidth / measured))
+            paint.textSize = sizePx
+        }
+        canvas.drawText(text, x, y, paint)
     }
 
     private fun drawVipPerkVectorIcon(canvas: Canvas, index: Int, cx: Float, cy: Float, r: Float) {

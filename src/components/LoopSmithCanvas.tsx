@@ -104,7 +104,62 @@ const KEY_TUTORIAL = 'loopsmith_has_seen_tutorial_v1';
 const KEY_TRAILS = 'loopsmith_unlocked_trails_v1';
 const KEY_EQUIPPED_TRAIL = 'loopsmith_equipped_trail_v1';
 const KEY_UPGRADES = 'loopsmith_armory_upgrades_v1';
-const KEY_VIP = 'loopsmith_vip_pass_v1';
+const KEY_VIP_STAMPS = 'vipAdStamps';
+const KEY_VIP_EXPIRES_AT = 'vipExpiresAtTimestamp';
+const KEY_MEGA_VAULT_NEXT_AT = 'loopsmith_mega_vault_next_at_v1';
+const VIP_REQUIRED_ADS = 5;
+const VIP_24H_MS = 86_400_000;
+const MEGA_VAULT_COOLDOWN_MS = 15 * 60 * 1000;
+
+function readNormalizedVipState(): {
+  isVip: boolean;
+  stamps: number;
+  expiresAt: number;
+  remainingMs: number;
+} {
+  try {
+    // Clear legacy paid/cached VIP flags so VIP starts inactive (0/5 stamps)
+    if (localStorage.getItem('loopsmith_vip_pass_v1') !== null) {
+      localStorage.removeItem('loopsmith_vip_pass_v1');
+    }
+    if (localStorage.getItem('vipActive') !== null) {
+      localStorage.removeItem('vipActive');
+    }
+    const expiresRaw = Number(localStorage.getItem(KEY_VIP_EXPIRES_AT) || '0');
+    const expiresAt = Number.isFinite(expiresRaw) ? expiresRaw : 0;
+    const now = Date.now();
+    if (expiresAt > 0) {
+      if (now < expiresAt) {
+        return {
+          isVip: true,
+          stamps: VIP_REQUIRED_ADS,
+          expiresAt,
+          remainingMs: expiresAt - now,
+        };
+      }
+      localStorage.setItem(KEY_VIP_EXPIRES_AT, '0');
+      localStorage.setItem(KEY_VIP_STAMPS, '0');
+      return { isVip: false, stamps: 0, expiresAt: 0, remainingMs: 0 };
+    }
+    const rawStamps = Number(localStorage.getItem(KEY_VIP_STAMPS) || '0');
+    const stamps = Number.isFinite(rawStamps)
+      ? Math.max(0, Math.min(VIP_REQUIRED_ADS - 1, Math.floor(rawStamps)))
+      : 0;
+    return { isVip: false, stamps, expiresAt: 0, remainingMs: 0 };
+  } catch {
+    return { isVip: false, stamps: 0, expiresAt: 0, remainingMs: 0 };
+  }
+}
+
+function readMegaVaultCooldownMs(): number {
+  try {
+    const nextAt = Number(localStorage.getItem(KEY_MEGA_VAULT_NEXT_AT) || '0');
+    if (!Number.isFinite(nextAt) || nextAt <= 0) return 0;
+    return Math.max(0, nextAt - Date.now());
+  } catch {
+    return 0;
+  }
+}
 
 const DEFAULT_UPGRADES: Record<ArmoryUpgradeId, number> = {
   fever_magnet: 0,
@@ -179,7 +234,11 @@ export const LoopSmithCanvas: React.FC = () => {
   const [equippedSkin, setEquippedSkin] = useState<SkinId>(() =>
     mapLegacySkinId(localStorage.getItem(KEY_EQUIPPED_TRAIL))
   );
-  const [isVip, setIsVip] = useState<boolean>(() => localStorage.getItem(KEY_VIP) === 'true');
+  const [vipState, setVipState] = useState(() => readNormalizedVipState());
+  const isVip = vipState.isVip;
+  const [megaVaultCooldownMs, setMegaVaultCooldownMs] = useState<number>(() =>
+    readMegaVaultCooldownMs()
+  );
 
   const [hud, setHud] = useState(() => ({
     state: 'HOME' as EngineState,
@@ -224,7 +283,7 @@ export const LoopSmithCanvas: React.FC = () => {
     tutorialCenter: { x: 195, y: 386 },
     tutorialRadius: 82,
     equippedSkin: mapLegacySkinId(localStorage.getItem(KEY_EQUIPPED_TRAIL)),
-    isVip: localStorage.getItem(KEY_VIP) === 'true',
+    isVip: readNormalizedVipState().isVip,
     upgrades: loadArmoryUpgrades(),
     shieldCharges: 0,
     reviveUsedThisRun: false,
@@ -1789,21 +1848,48 @@ export const LoopSmithCanvas: React.FC = () => {
     return 'insufficient';
   };
 
-  const handlePurchaseVip = (): boolean => {
-    if (isVip) return false;
-    setIsVip(true);
-    simRef.current.isVip = true;
-    localStorage.setItem(KEY_VIP, 'true');
-    if (!unlockedSkins.includes('solar_flare_gold')) {
-      const next = [...unlockedSkins, 'solar_flare_gold' as SkinId];
-      setUnlockedSkins(next);
-      localStorage.setItem(KEY_TRAILS, JSON.stringify(next));
+  useEffect(() => {
+    if (!vipState.isVip && megaVaultCooldownMs <= 0 && !shopOpen) return;
+    const id = window.setInterval(() => {
+      const nextVip = readNormalizedVipState();
+      setVipState(nextVip);
+      simRef.current.isVip = nextVip.isVip;
+      setMegaVaultCooldownMs(readMegaVaultCooldownMs());
+    }, 1000);
+    return () => window.clearInterval(id);
+  }, [vipState.isVip, megaVaultCooldownMs, shopOpen]);
+
+  const handleWatchVipAd = (): { stamps: number; activated: boolean } => {
+    const cur = readNormalizedVipState();
+    if (cur.isVip) {
+      return { stamps: VIP_REQUIRED_ADS, activated: true };
     }
-    setEquippedSkin('solar_flare_gold');
-    simRef.current.equippedSkin = 'solar_flare_gold';
-    localStorage.setItem(KEY_EQUIPPED_TRAIL, 'solar_flare_gold');
-    syncHud();
-    return true;
+    const nextCount = cur.stamps + 1;
+    if (nextCount >= VIP_REQUIRED_ADS) {
+      const expiresAt = Date.now() + VIP_24H_MS;
+      localStorage.setItem(KEY_VIP_STAMPS, String(VIP_REQUIRED_ADS));
+      localStorage.setItem(KEY_VIP_EXPIRES_AT, String(expiresAt));
+      const updated = {
+        isVip: true,
+        stamps: VIP_REQUIRED_ADS,
+        expiresAt,
+        remainingMs: VIP_24H_MS,
+      };
+      setVipState(updated);
+      simRef.current.isVip = true;
+      syncHud();
+      return { stamps: VIP_REQUIRED_ADS, activated: true };
+    }
+    localStorage.setItem(KEY_VIP_STAMPS, String(nextCount));
+    const updated = {
+      isVip: false,
+      stamps: nextCount,
+      expiresAt: 0,
+      remainingMs: 0,
+    };
+    setVipState(updated);
+    simRef.current.isVip = false;
+    return { stamps: nextCount, activated: false };
   };
 
   const handleClaimSupplyDrop = (): number => {
@@ -1812,6 +1898,21 @@ export const LoopSmithCanvas: React.FC = () => {
     localStorage.setItem(KEY_COINS, String(s.totalCoins));
     syncHud();
     return 150;
+  };
+
+  const handleClaimMegaVault = (): number => {
+    const rem = readMegaVaultCooldownMs();
+    if (rem > 0) {
+      setMegaVaultCooldownMs(rem);
+      return 0;
+    }
+    const s = simRef.current;
+    s.totalCoins += 400;
+    localStorage.setItem(KEY_COINS, String(s.totalCoins));
+    localStorage.setItem(KEY_MEGA_VAULT_NEXT_AT, String(Date.now() + MEGA_VAULT_COOLDOWN_MS));
+    setMegaVaultCooldownMs(MEGA_VAULT_COOLDOWN_MS);
+    syncHud();
+    return 400;
   };
 
   return (
@@ -2122,11 +2223,15 @@ export const LoopSmithCanvas: React.FC = () => {
               unlockedSkins={unlockedSkins}
               equippedSkin={equippedSkin}
               isVip={isVip}
+              vipAdStamps={vipState.stamps}
+              vipRemainingMs={vipState.remainingMs}
+              megaVaultCooldownMs={megaVaultCooldownMs}
               onClose={() => setShopOpen(false)}
               onPurchaseUpgrade={handlePurchaseUpgrade}
               onSelectSkin={handleSelectSkin}
-              onPurchaseVip={handlePurchaseVip}
+              onWatchVipAd={handleWatchVipAd}
               onClaimSupplyDrop={handleClaimSupplyDrop}
+              onClaimMegaVault={handleClaimMegaVault}
             />
           )}
         </div>

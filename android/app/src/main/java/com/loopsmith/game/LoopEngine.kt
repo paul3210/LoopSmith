@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.SharedPreferences
 import android.graphics.Color
 import android.graphics.RectF
+import java.util.Calendar
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.ceil
@@ -13,6 +14,45 @@ import kotlin.math.min
 import kotlin.math.sin
 import kotlin.math.sqrt
 import kotlin.random.Random
+
+data class DailyStreakSnapshot(
+    val activeCycleDay: Int,
+    val brokenFromDay: Int,
+    val isClaimableToday: Boolean,
+    val isBroken: Boolean,
+    val canRestoreWithAd: Boolean,
+    val claimedDaysCompleted: Int,
+    val baseCoins: Int
+)
+
+enum class MissionType {
+    SCORE_SINGLE_RUN,
+    COLLECT_COINS_TOTAL,
+    SURVIVE_SECONDS_RUN,
+    COMPLETE_RUNS,
+    TRIGGER_REVIVE,
+    POP_NODES_TOTAL,
+    REACH_COMBO
+}
+
+data class MissionTemplate(
+    val id: String,
+    val type: MissionType,
+    val title: String,
+    val target: Int,
+    val rewardCoins: Int
+)
+
+data class ActiveMission(
+    val slotIndex: Int,
+    val templateId: String,
+    val type: MissionType,
+    val title: String,
+    val target: Int,
+    val progress: Int,
+    val rewardCoins: Int,
+    val completed: Boolean
+)
 
 enum class EngineState {
     HOME,
@@ -177,7 +217,7 @@ interface MonetizationHost {
         onGranted: () -> Unit,
         onUnavailable: () -> Unit = {}
     )
-    fun requestPostRunInterstitial()
+    fun requestPostRunInterstitial(watchedRewardedAdInRound: Boolean)
 }
 
 class LoopEngine(
@@ -196,6 +236,8 @@ class LoopEngine(
     // Persistent metrics (new players start at 50 C)
     var highScore: Int = prefs.getInt(KEY_HIGH_SCORE, 0)
         private set
+    var runStartHighScore: Int = highScore
+        private set
     var totalCoins: Int = prefs.getInt(KEY_TOTAL_COINS, 50)
         private set
     var runCount: Int = prefs.getInt(KEY_RUN_COUNT, 0)
@@ -212,12 +254,34 @@ class LoopEngine(
     var equippedTrail: TrailGlow = TrailGlow.fromId(prefs.getString(KEY_EQUIPPED_TRAIL, null))
         private set
     private var hasExplicitTrailChoice: Boolean = prefs.getBoolean(KEY_EXPLICIT_TRAIL_CHOICE, false)
+    var trialTrail: TrailGlow? = null
+        private set
+    var previousEquippedTrail: TrailGlow? = null
+        private set
+    private var previousExplicitTrailChoice: Boolean = false
+    var trialRunConsumedOnGameOver: TrailGlow? = null
+        private set
 
     // Armory Upgrade levels (0..5)
     private val upgradeLevels = IntArray(ArmoryUpgrade.entries.size) { idx ->
         val upg = ArmoryUpgrade.entries[idx]
         prefs.getInt(KEY_UPGRADE_PREFIX + upg.id, 0).coerceIn(0, ArmoryUpgrade.MAX_LEVEL)
     }
+
+    // 7-Day Escalating Daily Streak state (saved locally using local device dates)
+    private var streakClaimedDayCount: Int = prefs.getInt(KEY_STREAK_CLAIMED_DAY_COUNT, 0).coerceIn(0, 7)
+    private var streakLastClaimDay: Long = prefs.getLong(KEY_STREAK_LAST_CLAIM_DAY, -1L)
+    private var streakRestoreUsedInCycle: Boolean = prefs.getBoolean(KEY_STREAK_RESTORE_USED_CYCLE, false)
+    var isDailyStreakModalOpen: Boolean = false
+        private set
+
+    // Mega Vault (+400 C, 15-min cooldown)
+    private var megaVaultNextReadyAtMs: Long = prefs.getLong(KEY_MEGA_VAULT_NEXT_AT_MS, 0L)
+
+    // 3 Active Mini-Missions state
+    private val activeMissions = ArrayList<ActiveMission>(3)
+    private var runSurvivalSec: Float = 0f
+    private var lastMissionSurvivalSec: Int = 0
 
     // Live arena dimensions
     private var width = 0f
@@ -333,6 +397,11 @@ class LoopEngine(
     val homePlayRect = RectF()
     val homeShopRect = RectF()
     val homeHowToPlayRect = RectF()
+    val homeDailyStreakRect = RectF()
+    val dailyStreakCardRect = RectF()
+    val dailyStreakCloseRect = RectF()
+    val dailyStreakPrimaryRect = RectF()
+    val dailyStreakSecondaryRect = RectF()
 
     // Pause overlay touch bounds
     val pauseResumeRect = RectF()
@@ -351,6 +420,11 @@ class LoopEngine(
     val mythicUpgradeGameOverRect = RectF()
     val gameOverShopRect = RectF()
 
+    // 3 Active Mini-Missions touch bounds (shared by HOME & GAME_OVER)
+    val missionRerollRects = Array(3) { RectF() }
+    val missionClaimRects = Array(3) { RectF() }
+    val missionDoubleClaimRects = Array(3) { RectF() }
+
     // Entities & FX
     val lassoPath = ArrayList<Point2D>(256)
     val nodes = ArrayList<GameNode>(32)
@@ -368,23 +442,43 @@ class LoopEngine(
 
     init {
         soundManager.setMuted(prefs.getBoolean(KEY_MUTED, false))
+        loadOrInitMissions()
     }
 
     fun isVip(): Boolean = monetizationManager.isVip()
 
-    fun isLifetimeVip(): Boolean = monetizationManager.isLifetimeVip()
+    fun getVipAdStamps(): Int = monetizationManager.getVipAdStamps()
 
-    fun isVipTrialActive(): Boolean = monetizationManager.isVipTrialActive()
+    fun getVipCountdownLabel(): String = monetizationManager.getVipCountdownLabel()
 
-    fun shouldUseVipTrialFallback(): Boolean = monetizationManager.shouldUseVipTrialFallback()
+    fun getMegaVaultCooldownRemainingMs(): Long =
+        (megaVaultNextReadyAtMs - System.currentTimeMillis()).coerceAtLeast(0L)
 
-    fun getVipTrialAdCount(): Int = monetizationManager.getVipTrialAdCount()
+    fun getMegaVaultCooldownLabel(): String {
+        val remMs = getMegaVaultCooldownRemainingMs()
+        if (remMs <= 0L) return "READY"
+        val totalSec = ((remMs + 999L) / 1000L).toInt().coerceAtLeast(1)
+        val mins = totalSec / 60
+        val secs = totalSec % 60
+        return String.format(java.util.Locale.US, "%02d:%02d", mins, secs)
+    }
 
-    fun getVipTrialRemainingLabel(): String = monetizationManager.getVipTrialRemainingLabel()
+    fun getMissionsSnapshot(): List<ActiveMission> = synchronized(lock) {
+        activeMissions.toList()
+    }
 
     fun getSparks(): Int = monetizationManager.getSparksBalance()
 
     fun isOnline(): Boolean = monetizationManager.isOnline()
+
+    fun isReviveReady(): Boolean = monetizationManager.isReviveReady()
+
+    fun isRewardedReady(): Boolean = monetizationManager.isRewardedReady()
+
+    fun isCloseToHighScore(): Boolean {
+        if (runStartHighScore <= 0 || score <= 0) return false
+        return score < runStartHighScore && score >= (runStartHighScore * 0.80f)
+    }
 
     fun isRewardedAvailable(
         actionType: RewardedActionType = RewardedActionType.FREE_COINS_150
@@ -406,7 +500,7 @@ class LoopEngine(
     }
 
     fun getEffectiveEquippedTrail(): TrailGlow = synchronized(lock) {
-        if (monetizationManager.isVip() && !hasExplicitTrailChoice) {
+        trialTrail ?: if (monetizationManager.isVip() && !hasExplicitTrailChoice) {
             TrailGlow.SOLAR_FLARE_GOLD
         } else {
             equippedTrail
@@ -507,9 +601,13 @@ class LoopEngine(
     private fun startNewRunInternal(forceTutorial: Boolean = false) {
         state = EngineState.PLAYING
         previousStateBeforeShop = EngineState.PLAYING
+        isDailyStreakModalOpen = false
         gameOverReason = ""
+        runStartHighScore = highScore
         score = 0
         runCoins = 0
+        runSurvivalSec = 0f
+        lastMissionSurvivalSec = 0
         combo = 1
         comboTimer = 0f
         overloadProgress = 0f
@@ -517,6 +615,8 @@ class LoopEngine(
         reviveUsedThisRun = false
         coinsDoubledThisRun = false
         rewardedAdShownThisRun = false
+        trialRunConsumedOnGameOver = null
+        monetizationManager.onRoundStarted()
         reviveCountdownSec = REVIVE_COUNTDOWN_SEC
         isWaitingForReviveAd = false
         reviveInvulnTimer = 0f
@@ -688,7 +788,14 @@ class LoopEngine(
                     initHomeShowcaseInternal()
                     true
                 }
-                EngineState.HOME -> false
+                EngineState.HOME -> {
+                    if (isDailyStreakModalOpen) {
+                        isDailyStreakModalOpen = false
+                        true
+                    } else {
+                        false
+                    }
+                }
             }
         }
     }
@@ -767,6 +874,13 @@ class LoopEngine(
             val simDt = if (slowMoTimer > 0f && isVip()) dt * 0.36f else dt
 
             if (!isTutorialActive) {
+                runSurvivalSec += simDt
+                val survivalWholeSec = runSurvivalSec.toInt()
+                if (survivalWholeSec > lastMissionSurvivalSec) {
+                    lastMissionSurvivalSec = survivalWholeSec
+                    updateMissionsForType(MissionType.SURVIVE_SECONDS_RUN, survivalWholeSec, isCumulative = false)
+                }
+
                 if (combo > 1) {
                     comboTimer -= simDt
                     if (comboTimer <= 0f) {
@@ -1016,6 +1130,11 @@ class LoopEngine(
                 return
             }
 
+            if (state == EngineState.HOME && isDailyStreakModalOpen) {
+                handleDailyStreakModalTouch(x, y)
+                return
+            }
+
             if (muteButtonRect.contains(x, y)) {
                 val nowMuted = soundManager.toggleMute()
                 prefs.edit().putBoolean(KEY_MUTED, nowMuted).apply()
@@ -1159,6 +1278,7 @@ class LoopEngine(
         if (state != EngineState.SHOP) {
             previousStateBeforeShop = state
         }
+        isDailyStreakModalOpen = false
         state = EngineState.SHOP
         isDrawing = false
         lassoPath.clear()
@@ -1172,10 +1292,43 @@ class LoopEngine(
     }
 
     private fun handleHomeTouch(x: Float, y: Float) {
+        if (handleMissionTouch(x, y)) return
         when {
+            !homeDailyStreakRect.isEmpty && homeDailyStreakRect.contains(x, y) -> {
+                isDailyStreakModalOpen = true
+                soundManager.playPopChime(combo = 2, nodeCount = 1, isChainPulse = false)
+                hapticManager.vibrateGraze()
+            }
             homePlayRect.contains(x, y) -> startNewRunInternal(forceTutorial = false)
             homeShopRect.contains(x, y) -> openShopInternal()
             homeHowToPlayRect.contains(x, y) -> startNewRunInternal(forceTutorial = true)
+        }
+    }
+
+    private fun handleDailyStreakModalTouch(x: Float, y: Float) {
+        val snap = getDailyStreakSnapshot()
+        when {
+            !dailyStreakCloseRect.isEmpty && dailyStreakCloseRect.contains(x, y) -> {
+                isDailyStreakModalOpen = false
+                soundManager.playTrailTick(0)
+            }
+            !dailyStreakPrimaryRect.isEmpty && dailyStreakPrimaryRect.contains(x, y) -> {
+                if (snap.isBroken && snap.canRestoreWithAd) {
+                    requestRestoreStreakViaAd()
+                } else if (snap.isClaimableToday && monetizationManager.isRewardedReady()) {
+                    requestDoubleDailyClaimViaAd()
+                }
+            }
+            !dailyStreakSecondaryRect.isEmpty && dailyStreakSecondaryRect.contains(x, y) -> {
+                if (snap.isClaimableToday) {
+                    grantDailyStreakRewardInternal(doubledByAd = false)
+                } else {
+                    isDailyStreakModalOpen = false
+                }
+            }
+            !dailyStreakCardRect.isEmpty && !dailyStreakCardRect.contains(x, y) -> {
+                isDailyStreakModalOpen = false
+            }
         }
     }
 
@@ -1211,6 +1364,7 @@ class LoopEngine(
     }
 
     private fun handleGameOverTouch(x: Float, y: Float) {
+        if (handleMissionTouch(x, y)) return
         when {
             playAgainRect.contains(x, y) -> startNewRunInternal(forceTutorial = false)
             gameOverHomeRect.contains(x, y) -> initHomeShowcaseInternal()
@@ -1265,39 +1419,45 @@ class LoopEngine(
         return true
     }
 
-    fun requestVipPurchaseFromArmory() {
+    fun requestVipStampFromArmory() {
         if (monetizationManager.isVip()) {
-            showToast("Ad-Free VIP Pass already active!")
+            showToast("24-Hour VIP Pass already active!")
             return
         }
-        if (monetizationManager.shouldUseVipTrialFallback()) {
-            monetizationHost.requestRewardedAction(
-                actionType = RewardedActionType.VIP_TRIAL_AD,
-                onGranted = {
-                    val activated = monetizationManager.recordVipTrialAdCompleted()
-                    synchronized(lock) {
-                        val count = if (activated) MonetizationManager.VIP_TRIAL_REQUIRED_ADS else monetizationManager.getVipTrialAdCount()
-                        shopScreen.triggerVipTrialProgressFX(count, activated)
-                        if (activated) {
-                            soundManager.playFeverFanfare()
-                            hapticManager.vibrateLoopClosure()
-                        } else {
-                            soundManager.playPopChime(combo = 3 + count, nodeCount = 2, isChainPulse = false)
-                            hapticManager.vibrateGraze()
-                        }
+        if (!monetizationManager.isRewardedReady()) {
+            showToast("Rewarded ad loading, try again shortly")
+            return
+        }
+        monetizationHost.requestRewardedAction(
+            actionType = RewardedActionType.VIP_TRIAL_AD,
+            onGranted = {
+                val activated24h = monetizationManager.recordVipStampAdCompleted()
+                synchronized(lock) {
+                    rewardedAdShownThisRun = true
+                    val count = monetizationManager.getVipAdStamps()
+                    shopScreen.triggerVipStampProgressFX(count, activated24h)
+                    if (activated24h) {
+                        soundManager.playFeverFanfare()
+                        hapticManager.vibrateLoopClosure()
+                    } else {
+                        soundManager.playPopChime(combo = 3 + count, nodeCount = 2, isChainPulse = false)
+                        hapticManager.vibrateGraze()
                     }
                 }
-            )
-        } else {
-            monetizationHost.requestPurchase(MonetizationManager.PRODUCT_VIP_FOUNDER)
-        }
+            }
+        )
     }
 
     fun requestSupplyDropFromArmory() {
+        if (!monetizationManager.isRewardedReady()) {
+            showToast("Rewarded ad loading, try again shortly")
+            return
+        }
         monetizationHost.requestRewardedAction(
             actionType = RewardedActionType.FREE_COINS_150,
             onGranted = {
                 synchronized(lock) {
+                    rewardedAdShownThisRun = true
                     creditPurchasedCoins(150)
                     shopScreen.triggerSupplyDropRewardFX(150)
                     soundManager.playFeverFanfare()
@@ -1308,9 +1468,468 @@ class LoopEngine(
         )
     }
 
+    fun requestMegaVaultFromArmory() {
+        val remMs = getMegaVaultCooldownRemainingMs()
+        if (remMs > 0L) {
+            showToast("Mega Vault ready in ${getMegaVaultCooldownLabel()}")
+            return
+        }
+        if (!monetizationManager.isRewardedReady()) {
+            showToast("Rewarded ad loading, try again shortly")
+            return
+        }
+        monetizationHost.requestRewardedAction(
+            actionType = RewardedActionType.FREE_COINS_150,
+            onGranted = {
+                synchronized(lock) {
+                    rewardedAdShownThisRun = true
+                    megaVaultNextReadyAtMs = System.currentTimeMillis() + MEGA_VAULT_COOLDOWN_MS
+                    prefs.edit().putLong(KEY_MEGA_VAULT_NEXT_AT_MS, megaVaultNextReadyAtMs).apply()
+                    creditPurchasedCoins(400)
+                    shopScreen.triggerMegaVaultRewardFX(400)
+                    soundManager.playFeverFanfare()
+                    hapticManager.vibrateLoopClosure()
+                    showToast("+400 Mega Vault Coins!")
+                }
+            }
+        )
+    }
+
+    private fun handleMissionTouch(x: Float, y: Float): Boolean {
+        for (i in 0 until 3) {
+            if (!missionDoubleClaimRects[i].isEmpty && missionDoubleClaimRects[i].contains(x, y)) {
+                requestDoubleMissionClaim(i)
+                return true
+            }
+            if (!missionClaimRects[i].isEmpty && missionClaimRects[i].contains(x, y)) {
+                claimMissionSlotInternal(i, doubledByAd = false)
+                return true
+            }
+            if (!missionRerollRects[i].isEmpty && missionRerollRects[i].contains(x, y)) {
+                requestRerollMissionSlot(i)
+                return true
+            }
+        }
+        return false
+    }
+
+    private fun requestRerollMissionSlot(slotIndex: Int) {
+        if (slotIndex !in activeMissions.indices) return
+        if (activeMissions[slotIndex].completed) return
+        if (!monetizationManager.isRewardedReady()) {
+            showToast("Rewarded ad loading, try again shortly")
+            return
+        }
+        monetizationHost.requestRewardedAction(
+            actionType = RewardedActionType.FREE_COINS_150,
+            onGranted = {
+                synchronized(lock) {
+                    if (slotIndex in activeMissions.indices && !activeMissions[slotIndex].completed) {
+                        rewardedAdShownThisRun = true
+                        val fresh = pickReplacementMission(slotIndex)
+                        activeMissions[slotIndex] = fresh
+                        saveMissionSlot(slotIndex, fresh)
+                        soundManager.playPopChime(combo = 3, nodeCount = 2, isChainPulse = false)
+                        hapticManager.vibrateGraze()
+                        showToast("Mission Rerolled: ${fresh.title}")
+                    }
+                }
+            }
+        )
+    }
+
+    private fun requestDoubleMissionClaim(slotIndex: Int) {
+        if (slotIndex !in activeMissions.indices) return
+        if (!activeMissions[slotIndex].completed) return
+        if (!monetizationManager.isRewardedReady()) {
+            showToast("Rewarded ad loading, try again shortly")
+            return
+        }
+        monetizationHost.requestRewardedAction(
+            actionType = RewardedActionType.FREE_COINS_150,
+            onGranted = {
+                synchronized(lock) {
+                    claimMissionSlotInternal(slotIndex, doubledByAd = true)
+                }
+            }
+        )
+    }
+
+    private fun claimMissionSlotInternal(slotIndex: Int, doubledByAd: Boolean) {
+        if (slotIndex !in activeMissions.indices) return
+        val mission = activeMissions[slotIndex]
+        if (!mission.completed) return
+
+        val payout = mission.rewardCoins * if (doubledByAd) 2 else 1
+        totalCoins += payout
+        if (doubledByAd) {
+            rewardedAdShownThisRun = true
+        }
+        prefs.edit().putInt(KEY_TOTAL_COINS, totalCoins).apply()
+
+        val nextMission = pickReplacementMission(slotIndex)
+        activeMissions[slotIndex] = nextMission
+        saveMissionSlot(slotIndex, nextMission)
+
+        soundManager.playFeverFanfare()
+        hapticManager.vibrateLoopClosure()
+        showToast(
+            if (doubledByAd) "2× Mission Payout! +$payout Coins"
+            else "Mission Claimed! +$payout Coins"
+        )
+    }
+
+    private fun loadOrInitMissions() {
+        activeMissions.clear()
+        val editor = prefs.edit()
+        var dirty = false
+        for (slot in 0 until 3) {
+            val savedId = prefs.getString(KEY_MISSION_ID_PREFIX + slot, null)
+            val tmpl = MISSION_POOL.firstOrNull { it.id == savedId }
+            if (tmpl != null && activeMissions.none { it.templateId == tmpl.id }) {
+                val savedProg = prefs.getInt(KEY_MISSION_PROG_PREFIX + slot, 0).coerceIn(0, tmpl.target)
+                activeMissions.add(
+                    ActiveMission(
+                        slotIndex = slot,
+                        templateId = tmpl.id,
+                        type = tmpl.type,
+                        title = tmpl.title,
+                        target = tmpl.target,
+                        progress = savedProg,
+                        rewardCoins = tmpl.rewardCoins,
+                        completed = savedProg >= tmpl.target
+                    )
+                )
+            } else {
+                val picked = pickReplacementTemplate(excludingIds = activeMissions.map { it.templateId }.toSet(), excludingTypes = activeMissions.map { it.type }.toSet())
+                val fresh = ActiveMission(
+                    slotIndex = slot,
+                    templateId = picked.id,
+                    type = picked.type,
+                    title = picked.title,
+                    target = picked.target,
+                    progress = 0,
+                    rewardCoins = picked.rewardCoins,
+                    completed = false
+                )
+                activeMissions.add(fresh)
+                editor.putString(KEY_MISSION_ID_PREFIX + slot, fresh.templateId)
+                editor.putInt(KEY_MISSION_PROG_PREFIX + slot, 0)
+                dirty = true
+            }
+        }
+        if (dirty) editor.apply()
+    }
+
+    private fun pickReplacementMission(slotIndex: Int): ActiveMission {
+        val otherIds = HashSet<String>()
+        val otherTypes = HashSet<MissionType>()
+        for (i in activeMissions.indices) {
+            if (i != slotIndex) {
+                otherIds.add(activeMissions[i].templateId)
+                otherTypes.add(activeMissions[i].type)
+            }
+        }
+        otherIds.add(activeMissions[slotIndex].templateId)
+        val picked = pickReplacementTemplate(otherIds, otherTypes)
+        return ActiveMission(
+            slotIndex = slotIndex,
+            templateId = picked.id,
+            type = picked.type,
+            title = picked.title,
+            target = picked.target,
+            progress = 0,
+            rewardCoins = picked.rewardCoins,
+            completed = false
+        )
+    }
+
+    private fun pickReplacementTemplate(excludingIds: Set<String>, excludingTypes: Set<MissionType>): MissionTemplate {
+        val diffTypePool = MISSION_POOL.filter { it.id !in excludingIds && it.type !in excludingTypes }
+        if (diffTypePool.isNotEmpty()) {
+            return diffTypePool[Random.nextInt(diffTypePool.size)]
+        }
+        val diffIdPool = MISSION_POOL.filter { it.id !in excludingIds }
+        if (diffIdPool.isNotEmpty()) {
+            return diffIdPool[Random.nextInt(diffIdPool.size)]
+        }
+        return MISSION_POOL[Random.nextInt(MISSION_POOL.size)]
+    }
+
+    private fun saveMissionSlot(slot: Int, mission: ActiveMission) {
+        prefs.edit()
+            .putString(KEY_MISSION_ID_PREFIX + slot, mission.templateId)
+            .putInt(KEY_MISSION_PROG_PREFIX + slot, mission.progress)
+            .apply()
+    }
+
+    private fun updateMissionsForType(type: MissionType, value: Int, isCumulative: Boolean) {
+        if (value <= 0) return
+        var editor: SharedPreferences.Editor? = null
+        for (i in activeMissions.indices) {
+            val m = activeMissions[i]
+            if (m.type != type || m.completed) continue
+            val newProg = if (isCumulative) {
+                (m.progress + value).coerceAtMost(m.target)
+            } else {
+                max(m.progress, value).coerceAtMost(m.target)
+            }
+            if (newProg != m.progress) {
+                val nowDone = newProg >= m.target
+                val updated = m.copy(progress = newProg, completed = nowDone)
+                activeMissions[i] = updated
+                if (editor == null) editor = prefs.edit()
+                editor.putInt(KEY_MISSION_PROG_PREFIX + i, newProg)
+                if (nowDone) {
+                    showToast("MISSION COMPLETE: ${m.title}!")
+                }
+            }
+        }
+        editor?.apply()
+    }
+
+    fun requestTrialSkinFromShop(trail: TrailGlow, skinIndex: Int) {
+        synchronized(lock) {
+            if (isTrailUnlocked(trail)) {
+                showToast("${trail.displayName} already unlocked!")
+                return
+            }
+            if (trialTrail == trail) {
+                showToast("${trail.displayName} trial already active!")
+                return
+            }
+        }
+        if (!monetizationManager.isRewardedReady()) {
+            showToast("Rewarded ad loading, try again shortly")
+            return
+        }
+        monetizationHost.requestRewardedAction(
+            actionType = RewardedActionType.FREE_COINS_150,
+            onGranted = {
+                grantTrialSkinInternal(trail, skinIndex)
+            }
+        )
+    }
+
+    private fun grantTrialSkinInternal(trail: TrailGlow, skinIndex: Int) {
+        synchronized(lock) {
+            if (isTrailUnlocked(trail)) return
+            rewardedAdShownThisRun = true
+            if (trialTrail == null) {
+                previousEquippedTrail = equippedTrail
+                previousExplicitTrailChoice = hasExplicitTrailChoice
+            }
+            trialTrail = trail
+            trialRunConsumedOnGameOver = null
+            shopScreen.triggerSkinTrialActivatedFX(skinIndex)
+            soundManager.playFeverFanfare()
+            hapticManager.vibrateLoopClosure()
+            showToast("TRIAL ACTIVE: ${trail.displayName} (Next Run)")
+        }
+    }
+
+    fun getDailyStreakBaseCoins(day: Int): Int {
+        return when (day) {
+            1 -> 50
+            2 -> 100
+            3 -> 150
+            4 -> 200
+            5 -> 300
+            6 -> 400
+            7 -> 750
+            else -> 50
+        }
+    }
+
+    private fun currentLocalDayNumber(): Long {
+        val cal = Calendar.getInstance()
+        val year = cal.get(Calendar.YEAR)
+        val month = cal.get(Calendar.MONTH) + 1
+        val day = cal.get(Calendar.DAY_OF_MONTH)
+        val a = (14 - month) / 12
+        val y = year + 4800 - a
+        val m = month + 12 * a - 3
+        return (day + (153 * m + 2) / 5 + 365 * y + y / 4 - y / 100 + y / 400 - 32045).toLong()
+    }
+
+    fun getDailyStreakSnapshot(): DailyStreakSnapshot = synchronized(lock) {
+        getDailyStreakSnapshotLocked(currentLocalDayNumber())
+    }
+
+    private fun getDailyStreakSnapshotLocked(today: Long): DailyStreakSnapshot {
+        return when {
+            streakLastClaimDay < 0L -> {
+                DailyStreakSnapshot(
+                    activeCycleDay = 1,
+                    brokenFromDay = 0,
+                    isClaimableToday = true,
+                    isBroken = false,
+                    canRestoreWithAd = false,
+                    claimedDaysCompleted = 0,
+                    baseCoins = getDailyStreakBaseCoins(1)
+                )
+            }
+            streakLastClaimDay > today -> {
+                val safeDay = streakClaimedDayCount.coerceIn(1, 7)
+                DailyStreakSnapshot(
+                    activeCycleDay = safeDay,
+                    brokenFromDay = 0,
+                    isClaimableToday = false,
+                    isBroken = false,
+                    canRestoreWithAd = false,
+                    claimedDaysCompleted = streakClaimedDayCount,
+                    baseCoins = getDailyStreakBaseCoins(safeDay)
+                )
+            }
+            streakLastClaimDay == today -> {
+                val safeDay = streakClaimedDayCount.coerceIn(1, 7)
+                DailyStreakSnapshot(
+                    activeCycleDay = safeDay,
+                    brokenFromDay = 0,
+                    isClaimableToday = false,
+                    isBroken = false,
+                    canRestoreWithAd = false,
+                    claimedDaysCompleted = streakClaimedDayCount,
+                    baseCoins = getDailyStreakBaseCoins(safeDay)
+                )
+            }
+            streakLastClaimDay == today - 1L -> {
+                val nextDay = if (streakClaimedDayCount in 1..6) streakClaimedDayCount + 1 else 1
+                DailyStreakSnapshot(
+                    activeCycleDay = nextDay,
+                    brokenFromDay = 0,
+                    isClaimableToday = true,
+                    isBroken = false,
+                    canRestoreWithAd = false,
+                    claimedDaysCompleted = if (nextDay == 1) 0 else streakClaimedDayCount,
+                    baseCoins = getDailyStreakBaseCoins(nextDay)
+                )
+            }
+            else -> {
+                val hasRestorableStreak = streakClaimedDayCount in 2..6 && !streakRestoreUsedInCycle
+                DailyStreakSnapshot(
+                    activeCycleDay = 1,
+                    brokenFromDay = if (hasRestorableStreak) streakClaimedDayCount else 0,
+                    isClaimableToday = true,
+                    isBroken = hasRestorableStreak,
+                    canRestoreWithAd = hasRestorableStreak && monetizationManager.isRewardedReady(),
+                    claimedDaysCompleted = 0,
+                    baseCoins = getDailyStreakBaseCoins(1)
+                )
+            }
+        }
+    }
+
+    private fun requestDoubleDailyClaimViaAd() {
+        val snap = getDailyStreakSnapshotLocked(currentLocalDayNumber())
+        if (!snap.isClaimableToday || snap.isBroken) return
+        if (!monetizationManager.isRewardedReady()) {
+            showToast("Rewarded ad loading, try again shortly")
+            return
+        }
+        monetizationHost.requestRewardedAction(
+            actionType = RewardedActionType.FREE_COINS_150,
+            onGranted = {
+                synchronized(lock) {
+                    grantDailyStreakRewardInternal(doubledByAd = true)
+                }
+            }
+        )
+    }
+
+    private fun requestRestoreStreakViaAd() {
+        val snap = getDailyStreakSnapshotLocked(currentLocalDayNumber())
+        if (!snap.isBroken || streakRestoreUsedInCycle) return
+        if (!monetizationManager.isRewardedReady()) {
+            showToast("Rewarded ad loading, try again shortly")
+            return
+        }
+        monetizationHost.requestRewardedAction(
+            actionType = RewardedActionType.FREE_COINS_150,
+            onGranted = {
+                synchronized(lock) {
+                    restoreBrokenStreakInternal()
+                }
+            }
+        )
+    }
+
+    private fun restoreBrokenStreakInternal() {
+        val today = currentLocalDayNumber()
+        val snap = getDailyStreakSnapshotLocked(today)
+        if (!snap.isBroken || streakRestoreUsedInCycle) return
+
+        rewardedAdShownThisRun = true
+        streakLastClaimDay = today - 1L
+        streakRestoreUsedInCycle = true
+
+        prefs.edit()
+            .putLong(KEY_STREAK_LAST_CLAIM_DAY, streakLastClaimDay)
+            .putBoolean(KEY_STREAK_RESTORE_USED_CYCLE, true)
+            .apply()
+
+        soundManager.playFeverFanfare()
+        hapticManager.vibrateLoopClosure()
+        val nextDay = (streakClaimedDayCount + 1).coerceIn(2, 7)
+        showToast("Streak restored! Day $nextDay ready to claim")
+    }
+
+    private fun grantDailyStreakRewardInternal(doubledByAd: Boolean) {
+        val today = currentLocalDayNumber()
+        val snap = getDailyStreakSnapshotLocked(today)
+        if (!snap.isClaimableToday) return
+
+        val targetDay = snap.activeCycleDay
+        val base = getDailyStreakBaseCoins(targetDay)
+        val mysteryBonus = if (targetDay == 7) {
+            (3 + Random.nextInt(5)) * 50
+        } else {
+            0
+        }
+        val multiplier = if (doubledByAd) 2 else 1
+        val totalAwarded = (base + mysteryBonus) * multiplier
+
+        streakClaimedDayCount = targetDay
+        streakLastClaimDay = today
+        if (targetDay == 1) {
+            streakRestoreUsedInCycle = false
+        }
+        totalCoins += totalAwarded
+        if (doubledByAd) {
+            rewardedAdShownThisRun = true
+        }
+
+        prefs.edit()
+            .putInt(KEY_STREAK_CLAIMED_DAY_COUNT, streakClaimedDayCount)
+            .putLong(KEY_STREAK_LAST_CLAIM_DAY, streakLastClaimDay)
+            .putBoolean(KEY_STREAK_RESTORE_USED_CYCLE, streakRestoreUsedInCycle)
+            .putInt(KEY_TOTAL_COINS, totalCoins)
+            .apply()
+
+        isDailyStreakModalOpen = false
+        soundManager.playFeverFanfare()
+        hapticManager.vibrateLoopClosure()
+
+        val msg = when {
+            targetDay == 7 && doubledByAd ->
+                "DAY 7 2×! +$totalAwarded Coins (+${mysteryBonus * 2} Mystery!)"
+            targetDay == 7 ->
+                "DAY 7! +$totalAwarded Coins (+$mysteryBonus Mystery Drop!)"
+            doubledByAd ->
+                "DAY $targetDay 2× STREAK! +$totalAwarded Coins"
+            else ->
+                "DAY $targetDay STREAK! +$totalAwarded Coins"
+        }
+        showToast(msg)
+    }
+
     fun handleTrailPurchaseOrEquip(trail: TrailGlow): Boolean {
         val unlocked = isTrailUnlocked(trail)
         if (unlocked) {
+            trialTrail = null
+            previousEquippedTrail = null
+            previousExplicitTrailChoice = false
+            trialRunConsumedOnGameOver = null
             equippedTrail = trail
             hasExplicitTrailChoice = true
             prefs.edit()
@@ -1326,6 +1945,10 @@ class LoopEngine(
         if (totalCoins >= trail.coinCost) {
             totalCoins -= trail.coinCost
             unlockedTrails.add(trail.id)
+            trialTrail = null
+            previousEquippedTrail = null
+            previousExplicitTrailChoice = false
+            trialRunConsumedOnGameOver = null
             equippedTrail = trail
             hasExplicitTrailChoice = true
             prefs.edit()
@@ -1361,6 +1984,7 @@ class LoopEngine(
             lassoPath.clear()
             isDrawing = false
             grazedHazardIds.clear()
+            updateMissionsForType(MissionType.TRIGGER_REVIVE, 1, isCumulative = true)
 
             if (wasAlreadyGameOver && runCoins > 0) {
                 // Unbank runCoins back into risk if revived from Game Over fallback
@@ -1418,7 +2042,24 @@ class LoopEngine(
             runCoins += bonus
             totalCoins += bonus
             prefs.edit().putInt(KEY_TOTAL_COINS, totalCoins).apply()
+            if (width > 0f && height > 0f) {
+                spawnBurst(width * 0.5f, height * 0.40f, Color.rgb(255, 184, 0), 26)
+                spawnBurst(width * 0.5f, height * 0.40f, Color.rgb(52, 211, 153), 14)
+                callouts.add(
+                    FloatingCallout(
+                        text = "+$bonus BONUS COINS!",
+                        x = width * 0.5f,
+                        y = height * 0.34f,
+                        vy = -34f * density,
+                        color = Color.rgb(255, 184, 0),
+                        life = 1.25f,
+                        maxLife = 1.25f,
+                        scale = 1.25f
+                    )
+                )
+            }
             soundManager.playFeverFanfare()
+            hapticManager.vibrateLoopClosure()
             showToast("+$bonus Bonus Coins Added!")
         }
     }
@@ -1944,6 +2585,14 @@ class LoopEngine(
             highScore = score
             prefs.edit().putInt(KEY_HIGH_SCORE, highScore).apply()
         }
+        if (!isTutorialActive) {
+            updateMissionsForType(MissionType.SCORE_SINGLE_RUN, score, isCumulative = false)
+            updateMissionsForType(MissionType.POP_NODES_TOTAL, totalPopped, isCumulative = true)
+            updateMissionsForType(MissionType.REACH_COMBO, combo, isCumulative = false)
+            if (coinsEarned > 0) {
+                updateMissionsForType(MissionType.COLLECT_COINS_TOTAL, coinsEarned, isCumulative = true)
+            }
+        }
 
         val overloadDrain = 0.14f + totalPopped * 0.055f
         overloadProgress = max(0f, overloadProgress - overloadDrain)
@@ -2004,6 +2653,7 @@ class LoopEngine(
         val upgradeCoinMult = 1f + coinSurgeLvl * 0.15f
         val waveCoins = ceil(2f * vipCoinMultiplier * upgradeCoinMult).toInt().coerceIn(2, 5)
         runCoins += waveCoins
+        updateMissionsForType(MissionType.COLLECT_COINS_TOTAL, waveCoins, isCumulative = true)
         callouts.add(
             FloatingCallout(
                 text = "WAVE CLEAR +$waveCoins C",
@@ -2064,7 +2714,7 @@ class LoopEngine(
         soundManager.playGameOverThud()
         hapticManager.vibrateCollision()
 
-        if (!reviveUsedThisRun) {
+        if (!reviveUsedThisRun && monetizationManager.isReviveReady()) {
             pendingBreachReason = reason
             breachPoint = hitPos
             reviveCountdownSec = REVIVE_COUNTDOWN_SEC
@@ -2087,6 +2737,16 @@ class LoopEngine(
         lassoPath.clear()
         grazedHazardIds.clear()
 
+        val activeTrial = trialTrail
+        if (activeTrial != null) {
+            equippedTrail = previousEquippedTrail ?: TrailGlow.CYBER_CYAN
+            hasExplicitTrailChoice = previousExplicitTrailChoice
+            trialRunConsumedOnGameOver = activeTrial
+            trialTrail = null
+            previousEquippedTrail = null
+            previousExplicitTrailChoice = false
+        }
+
         if (runCoins > 0) {
             totalCoins += runCoins
         }
@@ -2098,9 +2758,9 @@ class LoopEngine(
             .putInt(KEY_TOTAL_COINS, totalCoins)
             .apply()
 
-        if (!monetizationManager.isVip() && !rewardedAdShownThisRun && runCount >= 2) {
-            monetizationHost.requestPostRunInterstitial()
-        }
+        updateMissionsForType(MissionType.COMPLETE_RUNS, 1, isCumulative = true)
+
+        monetizationHost.requestPostRunInterstitial(rewardedAdShownThisRun)
     }
 
     private fun spawnStandardOrBonusNode() {
@@ -2423,10 +3083,34 @@ class LoopEngine(
         private const val KEY_EQUIPPED_TRAIL = "equipped_trail"
         private const val KEY_EXPLICIT_TRAIL_CHOICE = "explicit_trail_choice"
         private const val KEY_UPGRADE_PREFIX = "armory_upgrade_"
+        private const val KEY_STREAK_CLAIMED_DAY_COUNT = "daily_streak_day_count"
+        private const val KEY_STREAK_LAST_CLAIM_DAY = "daily_streak_last_claim_day"
+        private const val KEY_STREAK_RESTORE_USED_CYCLE = "daily_streak_restore_used_cycle"
+        private const val KEY_MEGA_VAULT_NEXT_AT_MS = "mega_vault_next_at_ms"
+        private const val KEY_MISSION_ID_PREFIX = "mission_slot_id_"
+        private const val KEY_MISSION_PROG_PREFIX = "mission_slot_prog_"
 
+        private const val MEGA_VAULT_COOLDOWN_MS = 15L * 60L * 1000L
         private const val ESCALATING_WAVE_SEC = 45f
         private const val GOLD_RUSH_WAVE_SEC = 15f
         private const val FULL_CYCLE_SEC = ESCALATING_WAVE_SEC + GOLD_RUSH_WAVE_SEC
-        const val REVIVE_COUNTDOWN_SEC = 5.0f
+        const val REVIVE_COUNTDOWN_SEC = 3.0f
+
+        private val MISSION_POOL = listOf(
+            MissionTemplate("score_1500", MissionType.SCORE_SINGLE_RUN, "Score 1,500 in 1 run", 1500, 60),
+            MissionTemplate("score_3000", MissionType.SCORE_SINGLE_RUN, "Score 3,000 in 1 run", 3000, 90),
+            MissionTemplate("score_6000", MissionType.SCORE_SINGLE_RUN, "Score 6,000 in 1 run", 6000, 140),
+            MissionTemplate("coins_20", MissionType.COLLECT_COINS_TOTAL, "Collect 20 coins", 20, 65),
+            MissionTemplate("coins_50", MissionType.COLLECT_COINS_TOTAL, "Collect 50 coins", 50, 110),
+            MissionTemplate("coins_90", MissionType.COLLECT_COINS_TOTAL, "Collect 90 coins", 90, 150),
+            MissionTemplate("survive_30", MissionType.SURVIVE_SECONDS_RUN, "Survive 30s in 1 run", 30, 60),
+            MissionTemplate("survive_60", MissionType.SURVIVE_SECONDS_RUN, "Survive 60s in 1 run", 60, 110),
+            MissionTemplate("survive_90", MissionType.SURVIVE_SECONDS_RUN, "Survive 90s in 1 run", 90, 160),
+            MissionTemplate("runs_2", MissionType.COMPLETE_RUNS, "Complete 2 runs", 2, 60),
+            MissionTemplate("runs_4", MissionType.COMPLETE_RUNS, "Complete 4 runs", 4, 100),
+            MissionTemplate("revive_1", MissionType.TRIGGER_REVIVE, "Trigger Close-Call Revive", 1, 100),
+            MissionTemplate("pop_30", MissionType.POP_NODES_TOTAL, "Pop 30 nodes in loops", 30, 65),
+            MissionTemplate("combo_5", MissionType.REACH_COMBO, "Reach a x5 combo", 5, 85)
+        )
     }
 }
