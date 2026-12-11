@@ -163,6 +163,8 @@ interface DailyStreakSnapshot {
   brokenFromDay: number;
   canRestoreWithAd: boolean;
   baseCoins: number;
+  hoursUntilNextClaim: number;
+  dayCooldownProgress: number;
 }
 
 function getLocalDateKey(offsetDays = 0): string {
@@ -191,6 +193,12 @@ function loadDailyStreakStore(): DailyStreakStore {
 function getDailyStreakSnapshotFromStore(store: DailyStreakStore): DailyStreakSnapshot {
   const today = getLocalDateKey(0);
   const yesterday = getLocalDateKey(-1);
+  const now = new Date();
+  const elapsedSecToday = now.getHours() * 3600 + now.getMinutes() * 60 + now.getSeconds();
+  const remainingSec = Math.max(0, Math.min(86400, 86400 - elapsedSecToday));
+  const hoursUntilNextClaim = Math.max(1, Math.min(24, Math.ceil(remainingSec / 3600)));
+  const dayCooldownProgress = Math.max(0.05, Math.min(1, elapsedSecToday / 86400));
+
   if (store.lastClaimDateKey === today) {
     const completed = ((Math.max(1, store.streakDay) - 1) % 7) + 1;
     return {
@@ -201,6 +209,8 @@ function getDailyStreakSnapshotFromStore(store: DailyStreakStore): DailyStreakSn
       brokenFromDay: 0,
       canRestoreWithAd: false,
       baseCoins: DAILY_STREAK_COINS[completed - 1],
+      hoursUntilNextClaim,
+      dayCooldownProgress,
     };
   }
   if (!store.lastClaimDateKey || store.streakDay <= 0 || store.lastClaimDateKey === yesterday) {
@@ -213,6 +223,8 @@ function getDailyStreakSnapshotFromStore(store: DailyStreakStore): DailyStreakSn
       brokenFromDay: 0,
       canRestoreWithAd: false,
       baseCoins: DAILY_STREAK_COINS[nextDay - 1],
+      hoursUntilNextClaim,
+      dayCooldownProgress,
     };
   }
   const previousDay = ((Math.max(1, store.streakDay) - 1) % 7) + 1;
@@ -224,6 +236,8 @@ function getDailyStreakSnapshotFromStore(store: DailyStreakStore): DailyStreakSn
     brokenFromDay: previousDay,
     canRestoreWithAd: true,
     baseCoins: DAILY_STREAK_COINS[0],
+    hoursUntilNextClaim,
+    dayCooldownProgress,
   };
 }
 
@@ -785,12 +799,16 @@ export const LoopSmithCanvas: React.FC = () => {
     const safeL = Math.max(38, s.width * 0.11);
     const safeR = Math.min(s.width - 38, s.width * 0.89);
     const safeT = Math.max(76, s.height * 0.13);
-    const safeB = s.height - 34;
+    const maxY = Math.max(safeT + 20, s.height - 56);
     s.nodes.forEach((n, idx) => {
-      if (idx % 2 === 0) {
-        n.pos.x = idx % 4 === 0 ? safeL * 0.5 : s.width - (s.width - safeR) * 0.5;
+      if (idx % 3 === 0) {
+        n.pos.x = Math.max(16, safeL * 0.5);
+        n.pos.y = Math.min(n.pos.y, maxY);
+      } else if (idx % 3 === 1) {
+        n.pos.y = Math.max(38, safeT * 0.56);
       } else {
-        n.pos.y = idx % 4 === 1 ? Math.max(46, safeT * 0.56) : safeB + (s.height - safeB) * 0.5;
+        n.pos.x = Math.min(s.width - 16, s.width - (s.width - safeR) * 0.5);
+        n.pos.y = Math.min(n.pos.y, maxY);
       }
     });
     setHomeEntered(true);
@@ -803,6 +821,21 @@ export const LoopSmithCanvas: React.FC = () => {
     webSoundEngine.playStartWhoosh();
     s.state = 'HOME';
     for (let i = 0; i < 2; i++) spawnHazard(s);
+    const safeL = Math.max(38, s.width * 0.11);
+    const safeR = Math.min(s.width - 38, s.width * 0.89);
+    const safeT = Math.max(76, s.height * 0.13);
+    const maxY = Math.max(safeT + 20, s.height - 56);
+    s.nodes.forEach((n, idx) => {
+      if (idx % 3 === 0) {
+        n.pos.x = Math.max(16, safeL * 0.5);
+        n.pos.y = Math.min(n.pos.y, maxY);
+      } else if (idx % 3 === 1) {
+        n.pos.y = Math.max(38, safeT * 0.56);
+      } else {
+        n.pos.x = Math.min(s.width - 16, s.width - (s.width - safeR) * 0.5);
+        n.pos.y = Math.min(n.pos.y, maxY);
+      }
+    });
     setHomeEntered(false);
     syncHud();
     window.requestAnimationFrame(() => setHomeEntered(true));
@@ -1165,7 +1198,7 @@ export const LoopSmithCanvas: React.FC = () => {
     ) => {
       const mx = 14;
       const top = 68;
-      const bot = 24;
+      const bot = isHomeShowcase && s.state === 'HOME' ? 54 : 24;
       const trailTip = !isHomeShowcase && s.isDrawing && s.lasso.length > 0 ? s.lasso[s.lasso.length - 1] : null;
       for (const n of s.nodes) {
         if (n.spawnGrace > 0) n.spawnGrace = Math.max(0, n.spawnGrace - dt);
@@ -1270,7 +1303,7 @@ export const LoopSmithCanvas: React.FC = () => {
           const sL = (isTitle ? Math.max(46, s.width * 0.14) : Math.max(38, s.width * 0.11)) - pad;
           const sR = (isTitle ? Math.min(s.width - 46, s.width * 0.86) : Math.min(s.width - 38, s.width * 0.89)) + pad;
           const sT = (isTitle ? Math.max(90, s.height * 0.19) : Math.max(76, s.height * 0.13)) - pad;
-          const sB = (isTitle ? Math.min(s.height - 54, s.height * 0.78) : s.height - 34) + pad;
+          const sB = (isTitle ? Math.min(s.height - 54, s.height * 0.78) : s.height) + pad;
           if (n.pos.x > sL && n.pos.x < sR && n.pos.y > sT && n.pos.y < sB) {
             const penL = n.pos.x - sL;
             const penR = sR - n.pos.x;
@@ -2547,13 +2580,13 @@ export const LoopSmithCanvas: React.FC = () => {
           {/* HOME SCREEN OVERLAY */}
           {hud.state === 'HOME' && !shopOpen && (
             <div
-              className={`pointer-events-none absolute inset-0 z-10 flex flex-col items-center justify-between pt-14 pb-3 px-4 bg-[#090C14]/35 transition-all duration-300 ease-out ${
+              className={`pointer-events-none absolute inset-0 z-10 flex flex-col items-center pt-14 pb-3 px-4 bg-[#090C14]/35 transition-all duration-300 ease-out ${
                 homeEntered ? 'opacity-100 scale-100' : 'opacity-0 scale-[0.97]'
               }`}
             >
               {/* Uncluttered Centerpiece Rotating Neon-Cyan & Gold Ring (Title & Tagline ONLY) */}
-              <div className="flex flex-col items-center justify-center mt-1">
-                <div className="relative flex flex-col items-center justify-center w-40 h-40 rounded-full">
+              <div className="flex flex-col items-center justify-center mt-0.5 shrink-0">
+                <div className="relative flex flex-col items-center justify-center w-36 h-36 rounded-full">
                   {/* Outer ambient halo */}
                   <div className="absolute inset-0 rounded-full border border-[#00F0FF]/80 shadow-[0_0_32px_rgba(0,240,255,0.22)] bg-[#090C14]/55" />
                   {/* Rotating gold kinetic arc */}
@@ -2590,12 +2623,12 @@ export const LoopSmithCanvas: React.FC = () => {
 
                   <div className="relative z-10 text-center px-3">
                     <div
-                      className="text-[26px] font-display font-extrabold tracking-tight text-white leading-none"
+                      className="text-[24px] font-display font-extrabold tracking-tight text-white leading-none"
                       style={{ textShadow: '0 0 16px rgba(0, 240, 255, 0.55)' }}
                     >
                       LOOPSMITH
                     </div>
-                    <div className="mt-1.5 text-[7.8px] font-mono font-bold tracking-wider text-[#00F0FF] leading-tight">
+                    <div className="mt-1.5 text-[7.4px] font-mono font-bold tracking-wider text-[#00F0FF] leading-tight">
                       DRAW LOOPS • POP NODES • SURVIVE
                     </div>
                   </div>
@@ -2603,7 +2636,7 @@ export const LoopSmithCanvas: React.FC = () => {
               </div>
 
               {/* Primary Action Stack directly below ring */}
-              <div className="pointer-events-auto w-full max-w-[326px] flex flex-col gap-2.5">
+              <div className="pointer-events-auto w-full max-w-[326px] mt-3 flex flex-col gap-2.5 shrink-0">
                 {/* Row 1: Wide glowing cyan ▶ PLAY CTA */}
                 <button
                   type="button"
@@ -2614,14 +2647,14 @@ export const LoopSmithCanvas: React.FC = () => {
                   <span>PLAY</span>
                 </button>
 
-                {/* Row 2: Balanced side-by-side ARMORY & 24H VIP pills */}
+                {/* Row 2: Balanced side-by-side ARMORY & 24H VIP pills with icons */}
                 <div className="grid grid-cols-2 gap-2.5">
                   <button
                     type="button"
                     onClick={() => openArmory('UPGRADES')}
                     className="h-9.5 rounded-full border-2 border-[#FFB800] bg-[#111625]/92 hover:bg-[#182038] text-[#FFB800] font-mono text-[11.5px] font-extrabold tracking-wide inline-flex items-center justify-center gap-1.5 transition-colors active:scale-95"
                   >
-                    <ShoppingBag className="w-3.5 h-3.5" />
+                    <ShoppingBag className="w-3.5 h-3.5 shrink-0" />
                     <span>ARMORY</span>
                   </button>
 
@@ -2644,8 +2677,8 @@ export const LoopSmithCanvas: React.FC = () => {
                 </div>
               </div>
 
-              {/* Sleek Bottom-Anchored Mini-Missions Card & Clean Footer */}
-              <div className="pointer-events-auto w-full max-w-[326px] flex flex-col items-center gap-2">
+              {/* Tightly Anchored Mini-Missions Card (16px directly below button row) */}
+              <div className="pointer-events-auto w-full max-w-[326px] mt-4 shrink-0">
                 <div className="w-full rounded-xl border border-[#00F0FF]/40 bg-[#0D1322]/92 backdrop-blur-sm p-2 shadow-[0_6px_24px_rgba(0,0,0,0.45)]">
                   <div className="flex items-center justify-between px-0.5 mb-1.5">
                     <span className="font-mono text-[9px] font-bold tracking-wider text-[#00F0FF]">
@@ -2696,13 +2729,13 @@ export const LoopSmithCanvas: React.FC = () => {
                               </div>
                             ) : (
                               <div className="flex items-center gap-1.5 shrink-0">
-                                <span className="font-mono text-[9px] font-bold text-[#FFB800]">
+                                <span className="font-mono text-[8.8px] font-bold text-[#FFB800]">
                                   +{m.rewardCoins}C
                                 </span>
                                 <button
                                   type="button"
                                   onClick={() => handleRerollMission(idx)}
-                                  className="px-1.5 py-0.5 rounded border border-[#00F0FF]/55 bg-[#0F172A] font-mono text-[8px] font-bold text-[#00F0FF] hover:bg-[#172542]"
+                                  className="w-10 py-0.5 rounded border border-[#00F0FF]/60 bg-[#0F172A] font-mono text-[7.8px] font-bold text-[#00F0FF] hover:bg-[#172542] text-center"
                                 >
                                   ↻ Ad
                                 </button>
@@ -2718,7 +2751,7 @@ export const LoopSmithCanvas: React.FC = () => {
                                   style={{ width: `${pct}%` }}
                                 />
                               </div>
-                              <span className="font-mono text-[8px] text-slate-400 tabular-nums shrink-0">
+                              <span className="font-mono text-[8px] text-slate-400 tabular-nums text-right shrink-0">
                                 {m.progress.toLocaleString()}/{m.target.toLocaleString()}
                               </span>
                             </div>
@@ -2728,11 +2761,55 @@ export const LoopSmithCanvas: React.FC = () => {
                     })}
                   </div>
                 </div>
+              </div>
 
-                {/* Single clean footer line */}
-                <div className="font-mono text-[9.5px] font-semibold tracking-wider text-slate-300/75 text-center">
-                  EQUIPPED: {equippedSkinDef.name.toUpperCase()}  •  RUNS: {hud.runCount}
-                </div>
+              {/* Compact Single-Bar DAILY REWARD Card (16px below Mini-Missions) */}
+              <div className="pointer-events-auto w-full max-w-[326px] mt-4 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => setDailyStreakModalOpen(true)}
+                  className={`w-full rounded-xl border px-3 py-2 text-left transition-all active:scale-[0.985] ${
+                    streakSnap.isClaimableToday
+                      ? 'border-[#FFB800]/85 bg-gradient-to-r from-[#181826]/95 to-[#101D2C]/95 shadow-[0_0_18px_rgba(255,184,0,0.18)] hover:brightness-105'
+                      : 'border-[#00F0FF]/45 bg-[#0D1322]/92 hover:bg-[#121B30]/95'
+                  }`}
+                >
+                  {streakSnap.isClaimableToday ? (
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-2 min-w-0">
+                        <Flame className="w-3.5 h-3.5 text-[#FFB800] fill-[#FFB800] shrink-0" />
+                        <span className="font-mono text-[9.5px] font-bold tracking-wide text-white truncate">
+                          DAILY REWARD • CLAIM NOW
+                        </span>
+                      </div>
+                      <span className="shrink-0 px-2.5 py-1 rounded-full bg-gradient-to-r from-[#FFB800] to-[#00F0FF] font-mono text-[8.8px] font-extrabold text-[#090C14] shadow-[0_0_12px_rgba(0,240,255,0.45)]">
+                        CLAIM
+                      </span>
+                    </div>
+                  ) : (
+                    <div>
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="font-mono text-[9.2px] font-bold tracking-wide text-white">
+                          DAILY REWARD • CLAIM IN {streakSnap.hoursUntilNextClaim}H
+                        </span>
+                        <span className="font-mono text-[8.4px] font-bold text-[#00F0FF]">
+                          DAY {streakSnap.activeCycleDay}/7 ›
+                        </span>
+                      </div>
+                      <div className="mt-1.5 h-1.5 w-full rounded-full bg-slate-700/60 overflow-hidden">
+                        <div
+                          className="h-full rounded-full bg-[#00F0FF] transition-all"
+                          style={{ width: `${Math.round(streakSnap.dayCooldownProgress * 100)}%` }}
+                        />
+                      </div>
+                    </div>
+                  )}
+                </button>
+              </div>
+
+              {/* Single clean footer line */}
+              <div className="mt-auto pt-2 font-mono text-[9.5px] font-semibold tracking-wider text-slate-300/75 text-center shrink-0">
+                EQUIPPED: {equippedSkinDef.name.toUpperCase()}  •  RUNS: {hud.runCount}
               </div>
             </div>
           )}

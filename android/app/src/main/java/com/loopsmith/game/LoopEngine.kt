@@ -22,7 +22,9 @@ data class DailyStreakSnapshot(
     val isBroken: Boolean,
     val canRestoreWithAd: Boolean,
     val claimedDaysCompleted: Int,
-    val baseCoins: Int
+    val baseCoins: Int,
+    val hoursUntilNextClaim: Int,
+    val dayCooldownProgress: Float
 )
 
 enum class MissionType {
@@ -404,6 +406,7 @@ class LoopEngine(
     val homeVipRect = RectF()
     val homeHowToPlayRect = RectF()
     val homeDailyStreakRect = RectF()
+    val homeDailyRewardRect = RectF()
     val homeSafeZoneRect = RectF()
     val dailyStreakCardRect = RectF()
     val dailyStreakCloseRect = RectF()
@@ -632,8 +635,30 @@ class LoopEngine(
             initHomeShowcaseInternal()
         } else if (width > 0f && height > 0f) {
             repeat(3) { spawnHazardNode() }
-            if (nodes.size < 9) {
-                repeat(2) { spawnStandardOrBonusNode() }
+            positionHomeShowcaseNodesOuterMargins()
+        }
+    }
+
+    private fun positionHomeShowcaseNodesOuterMargins() {
+        if (width <= 0f || height <= 0f) return
+        val safeL = if (!homeSafeZoneRect.isEmpty) homeSafeZoneRect.left else width * 0.12f
+        val safeR = if (!homeSafeZoneRect.isEmpty) homeSafeZoneRect.right else width * 0.88f
+        val safeT = if (!homeSafeZoneRect.isEmpty) homeSafeZoneRect.top else height * 0.14f
+        val maxY = max(safeT + 20f * density, height - 56f * density)
+        for (idx in nodes.indices) {
+            val n = nodes[idx]
+            when (idx % 3) {
+                0 -> {
+                    n.pos.x = (safeL * 0.5f).coerceAtLeast(18f * density)
+                    n.pos.y = min(n.pos.y, maxY)
+                }
+                1 -> {
+                    n.pos.y = max(36f * density, safeT * 0.56f)
+                }
+                else -> {
+                    n.pos.x = (width - (width - safeR) * 0.5f).coerceAtMost(width - 18f * density)
+                    n.pos.y = min(n.pos.y, maxY)
+                }
             }
         }
     }
@@ -666,19 +691,7 @@ class LoopEngine(
         if (width > 0f && height > 0f) {
             repeat(7) { spawnStandardOrBonusNode() }
             repeat(3) { spawnHazardNode() }
-            val safeL = if (!homeSafeZoneRect.isEmpty) homeSafeZoneRect.left else width * 0.13f
-            val safeR = if (!homeSafeZoneRect.isEmpty) homeSafeZoneRect.right else width * 0.87f
-            val safeT = if (!homeSafeZoneRect.isEmpty) homeSafeZoneRect.top else height * 0.14f
-            val safeB = if (!homeSafeZoneRect.isEmpty) homeSafeZoneRect.bottom else height * 0.88f
-            for (idx in nodes.indices) {
-                val n = nodes[idx]
-                // Place Home showcase nodes strictly in the outer perimeter margins
-                if (idx % 2 == 0) {
-                    n.pos.x = if (idx % 4 == 0) safeL * 0.5f else width - (width - safeR) * 0.5f
-                } else {
-                    n.pos.y = if (idx % 4 == 1) max(42f * density, safeT * 0.58f) else min(height - 28f * density, safeB + (height - safeB) * 0.5f)
-                }
-            }
+            positionHomeShowcaseNodesOuterMargins()
         }
     }
 
@@ -1096,7 +1109,7 @@ class LoopEngine(
     ) {
         val marginX = 16f * density
         val marginTop = 76f * density
-        val marginBot = 24f * density
+        val marginBot = if (isHomeShowcase && state == EngineState.HOME) 54f * density else 24f * density
         val trailTip = if (!isHomeShowcase && isDrawing && lassoPath.isNotEmpty()) lassoPath.last() else null
 
         for (node in nodes) {
@@ -1424,7 +1437,8 @@ class LoopEngine(
     private fun handleHomeTouch(x: Float, y: Float) {
         if (handleMissionTouch(x, y)) return
         when {
-            !homeDailyStreakRect.isEmpty && homeDailyStreakRect.contains(x, y) -> {
+            (!homeDailyStreakRect.isEmpty && homeDailyStreakRect.contains(x, y)) ||
+                (!homeDailyRewardRect.isEmpty && homeDailyRewardRect.contains(x, y)) -> {
                 isDailyStreakModalOpen = true
                 soundManager.playPopChime(combo = 2, nodeCount = 1, isChainPulse = false)
                 hapticManager.vibrateGraze()
@@ -1888,6 +1902,14 @@ class LoopEngine(
     }
 
     private fun getDailyStreakSnapshotLocked(today: Long): DailyStreakSnapshot {
+        val cal = Calendar.getInstance()
+        val elapsedSecToday = cal.get(Calendar.HOUR_OF_DAY) * 3600 +
+            cal.get(Calendar.MINUTE) * 60 +
+            cal.get(Calendar.SECOND)
+        val remainingSec = (86_400 - elapsedSecToday).coerceIn(0, 86_400)
+        val hoursUntilNext = ceil(remainingSec / 3600.0).toInt().coerceIn(1, 24)
+        val dayProgress = (elapsedSecToday / 86_400f).coerceIn(0.05f, 1f)
+
         return when {
             streakLastClaimDay < 0L -> {
                 DailyStreakSnapshot(
@@ -1897,7 +1919,9 @@ class LoopEngine(
                     isBroken = false,
                     canRestoreWithAd = false,
                     claimedDaysCompleted = 0,
-                    baseCoins = getDailyStreakBaseCoins(1)
+                    baseCoins = getDailyStreakBaseCoins(1),
+                    hoursUntilNextClaim = hoursUntilNext,
+                    dayCooldownProgress = dayProgress
                 )
             }
             streakLastClaimDay > today -> {
@@ -1909,7 +1933,9 @@ class LoopEngine(
                     isBroken = false,
                     canRestoreWithAd = false,
                     claimedDaysCompleted = streakClaimedDayCount,
-                    baseCoins = getDailyStreakBaseCoins(safeDay)
+                    baseCoins = getDailyStreakBaseCoins(safeDay),
+                    hoursUntilNextClaim = hoursUntilNext,
+                    dayCooldownProgress = dayProgress
                 )
             }
             streakLastClaimDay == today -> {
@@ -1921,7 +1947,9 @@ class LoopEngine(
                     isBroken = false,
                     canRestoreWithAd = false,
                     claimedDaysCompleted = streakClaimedDayCount,
-                    baseCoins = getDailyStreakBaseCoins(safeDay)
+                    baseCoins = getDailyStreakBaseCoins(safeDay),
+                    hoursUntilNextClaim = hoursUntilNext,
+                    dayCooldownProgress = dayProgress
                 )
             }
             streakLastClaimDay == today - 1L -> {
@@ -1933,7 +1961,9 @@ class LoopEngine(
                     isBroken = false,
                     canRestoreWithAd = false,
                     claimedDaysCompleted = if (nextDay == 1) 0 else streakClaimedDayCount,
-                    baseCoins = getDailyStreakBaseCoins(nextDay)
+                    baseCoins = getDailyStreakBaseCoins(nextDay),
+                    hoursUntilNextClaim = hoursUntilNext,
+                    dayCooldownProgress = dayProgress
                 )
             }
             else -> {
@@ -1945,7 +1975,9 @@ class LoopEngine(
                     isBroken = hasRestorableStreak,
                     canRestoreWithAd = hasRestorableStreak && monetizationManager.isRewardedReady(),
                     claimedDaysCompleted = 0,
-                    baseCoins = getDailyStreakBaseCoins(1)
+                    baseCoins = getDailyStreakBaseCoins(1),
+                    hoursUntilNextClaim = hoursUntilNext,
+                    dayCooldownProgress = dayProgress
                 )
             }
         }
