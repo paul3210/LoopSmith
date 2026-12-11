@@ -213,9 +213,9 @@ class ShopScreen(
         )
     }
 
-    fun onEnter(currentCoins: Int) {
-        activeTab = ShopTab.UPGRADES
-        tabIndicatorPos = 0f
+    fun onEnter(currentCoins: Int, initialTab: ShopTab = ShopTab.UPGRADES) {
+        activeTab = initialTab
+        tabIndicatorPos = initialTab.ordinal.toFloat()
         backPressed = false
         backScale = 1f
         displayedCoins = currentCoins.toFloat()

@@ -117,9 +117,9 @@ class MonetizationManager(
         MobileAds.initialize(appContext) {
             adsInitialized = true
             mainHandler.post {
-                preloadReviveRewardedAdIfNeeded()
-                preloadSupplyDropRewardedAdIfNeeded()
-                preloadInterstitialAdIfNeeded()
+                preloadRevive()
+                preloadRewarded()
+                preloadInterstitial()
             }
         }
         startBillingConnection()
@@ -210,6 +210,19 @@ class MonetizationManager(
         val hours = totalMinutes / 60
         val mins = totalMinutes % 60
         return String.format(Locale.US, "%02dH %02dM REMAINING", hours, mins)
+    }
+
+    fun getVipCompactCountdownLabel(): String {
+        val remMs = getVipRemainingMs()
+        if (remMs <= 0L) return "00H 00M"
+        if (remMs < 60_000L) {
+            val secs = (remMs / 1000L).toInt().coerceAtLeast(1)
+            return String.format(Locale.US, "00M %02dS", secs)
+        }
+        val totalMinutes = (remMs / 60_000L).toInt()
+        val hours = totalMinutes / 60
+        val mins = totalMinutes % 60
+        return String.format(Locale.US, "%02dH %02dM", hours, mins)
     }
 
     fun isInstalledFromPlayStore(): Boolean {
@@ -729,14 +742,21 @@ class MonetizationManager(
         }
     }
 
-    private fun preloadAllAdsIfNeeded() {
+    fun preloadRevive() = preloadReviveRewardedAdIfNeeded()
+
+    fun preloadRewarded() = preloadSupplyDropRewardedAdIfNeeded()
+
+    fun preloadInterstitial() = preloadInterstitialAdIfNeeded()
+
+    fun preloadAllAdsIfNeeded() {
+        if (!adsInitialized) return
         if (Looper.myLooper() != Looper.getMainLooper()) {
             mainHandler.post { preloadAllAdsIfNeeded() }
             return
         }
-        preloadReviveRewardedAdIfNeeded()
-        preloadSupplyDropRewardedAdIfNeeded()
-        preloadInterstitialAdIfNeeded()
+        preloadRevive()
+        preloadRewarded()
+        preloadInterstitial()
     }
 
     private fun preloadReviveRewardedAdIfNeeded() {

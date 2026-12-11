@@ -55,6 +55,7 @@ data class ActiveMission(
 )
 
 enum class EngineState {
+    TITLE,
     HOME,
     PLAYING,
     PAUSED,
@@ -289,9 +290,11 @@ class LoopEngine(
     private var nextNodeId = 1L
 
     // Game & Shop screen state
-    var state: EngineState = EngineState.HOME
+    var state: EngineState = EngineState.TITLE
         private set
-    private var previousStateBeforeShop: EngineState = EngineState.HOME
+    private var previousStateBeforeShop: EngineState = EngineState.TITLE
+    var homeRevealProgress: Float = 1f
+        private set
     val isShopOpen: Boolean
         get() = state == EngineState.SHOP
     val shopScreen = ShopScreen(density, soundManager, hapticManager)
@@ -394,10 +397,14 @@ class LoopEngine(
     val pauseButtonRect = RectF()
     val shopButtonRect = RectF()
 
+    val titleStartRect = RectF()
+    val titleSafeZoneRect = RectF()
     val homePlayRect = RectF()
     val homeShopRect = RectF()
+    val homeVipRect = RectF()
     val homeHowToPlayRect = RectF()
     val homeDailyStreakRect = RectF()
+    val homeSafeZoneRect = RectF()
     val dailyStreakCardRect = RectF()
     val dailyStreakCloseRect = RectF()
     val dailyStreakPrimaryRect = RectF()
@@ -450,6 +457,8 @@ class LoopEngine(
     fun getVipAdStamps(): Int = monetizationManager.getVipAdStamps()
 
     fun getVipCountdownLabel(): String = monetizationManager.getVipCountdownLabel()
+
+    fun getVipCompactCountdownLabel(): String = monetizationManager.getVipCompactCountdownLabel()
 
     fun getMegaVaultCooldownRemainingMs(): Long =
         (megaVaultNextReadyAtMs - System.currentTimeMillis()).coerceAtLeast(0L)
@@ -551,7 +560,7 @@ class LoopEngine(
             width = w
             height = h
             if (firstInit) {
-                initHomeShowcaseInternal()
+                initTitleShowcaseInternal()
             } else if (w > 0f) {
                 for (node in nodes) {
                     val vr = computeVisualRadius(node.type)
@@ -568,9 +577,71 @@ class LoopEngine(
         }
     }
 
+    private fun initTitleShowcaseInternal() {
+        state = EngineState.TITLE
+        previousStateBeforeShop = EngineState.TITLE
+        homeRevealProgress = 1f
+        isDailyStreakModalOpen = false
+        isTutorialActive = false
+        tutorialOverlayAlpha = 0f
+        isDrawing = false
+        lassoPath.clear()
+        nodes.clear()
+        particles.clear()
+        callouts.clear()
+        shockwaves.clear()
+        zapArcs.clear()
+        loopFlashes.clear()
+        grazedHazardIds.clear()
+        overloadProgress = 0f
+        feverProgress = 0f
+        feverTimeRemaining = 0f
+        combo = 1
+        shieldCharges = 0
+        empUsedThisRun = false
+        slowMoTimer = 0f
+        slowMoCooldown = 0f
+        droneInitialized = false
+
+        if (width > 0f && height > 0f) {
+            repeat(6) { spawnStandardOrBonusNode() }
+            val safeL = if (!titleSafeZoneRect.isEmpty) titleSafeZoneRect.left else width * 0.14f
+            val safeR = if (!titleSafeZoneRect.isEmpty) titleSafeZoneRect.right else width * 0.86f
+            val safeT = if (!titleSafeZoneRect.isEmpty) titleSafeZoneRect.top else height * 0.20f
+            val safeB = if (!titleSafeZoneRect.isEmpty) titleSafeZoneRect.bottom else height * 0.78f
+            for (idx in nodes.indices) {
+                val n = nodes[idx]
+                if (idx % 2 == 0) {
+                    n.pos.x = if (idx % 4 == 0) safeL * 0.5f else width - (width - safeR) * 0.5f
+                } else {
+                    n.pos.y = if (idx % 4 == 1) max(34f * density, safeT * 0.52f) else min(height - 30f * density, safeB + (height - safeB) * 0.5f)
+                }
+            }
+        }
+    }
+
+    private fun transitionTitleToHomeInternal() {
+        if (state != EngineState.TITLE) return
+        soundManager.playStartTransition()
+        hapticManager.vibrateGraze()
+        monetizationManager.preloadAllAdsIfNeeded()
+        state = EngineState.HOME
+        previousStateBeforeShop = EngineState.HOME
+        homeRevealProgress = 0f
+        if (nodes.isEmpty() && width > 0f && height > 0f) {
+            initHomeShowcaseInternal()
+        } else if (width > 0f && height > 0f) {
+            repeat(3) { spawnHazardNode() }
+            if (nodes.size < 9) {
+                repeat(2) { spawnStandardOrBonusNode() }
+            }
+        }
+    }
+
     private fun initHomeShowcaseInternal() {
         state = EngineState.HOME
         previousStateBeforeShop = EngineState.HOME
+        homeRevealProgress = 1f
         isTutorialActive = false
         tutorialOverlayAlpha = 0f
         isDrawing = false
@@ -595,6 +666,19 @@ class LoopEngine(
         if (width > 0f && height > 0f) {
             repeat(7) { spawnStandardOrBonusNode() }
             repeat(3) { spawnHazardNode() }
+            val safeL = if (!homeSafeZoneRect.isEmpty) homeSafeZoneRect.left else width * 0.13f
+            val safeR = if (!homeSafeZoneRect.isEmpty) homeSafeZoneRect.right else width * 0.87f
+            val safeT = if (!homeSafeZoneRect.isEmpty) homeSafeZoneRect.top else height * 0.14f
+            val safeB = if (!homeSafeZoneRect.isEmpty) homeSafeZoneRect.bottom else height * 0.88f
+            for (idx in nodes.indices) {
+                val n = nodes[idx]
+                // Place Home showcase nodes strictly in the outer perimeter margins
+                if (idx % 2 == 0) {
+                    n.pos.x = if (idx % 4 == 0) safeL * 0.5f else width - (width - safeR) * 0.5f
+                } else {
+                    n.pos.y = if (idx % 4 == 1) max(42f * density, safeT * 0.58f) else min(height - 28f * density, safeB + (height - safeB) * 0.5f)
+                }
+            }
         }
     }
 
@@ -796,6 +880,7 @@ class LoopEngine(
                         false
                     }
                 }
+                EngineState.TITLE -> false
             }
         }
     }
@@ -804,6 +889,9 @@ class LoopEngine(
         synchronized(lock) {
             if (width <= 0f || height <= 0f) return
             timeSec += dt
+            if (homeRevealProgress < 1f) {
+                homeRevealProgress = min(1f, homeRevealProgress + dt * 3.2f)
+            }
 
             if (statusToastTimer > 0f) {
                 statusToastTimer -= dt
@@ -831,7 +919,11 @@ class LoopEngine(
 
             updateVisualFX(dt)
 
-            // Ambient live background animation on HOME screen
+            // Ambient live background animation on TITLE & HOME screens
+            if (state == EngineState.TITLE) {
+                stepNodePhysics(dt, speedScale = 0.48f, freezeHazards = false, isHomeShowcase = true)
+                return
+            }
             if (state == EngineState.HOME) {
                 stepNodePhysics(dt, speedScale = 0.65f, freezeHazards = false, isHomeShowcase = true)
                 return
@@ -1120,6 +1212,40 @@ class LoopEngine(
                 node.pos.y = height - marginBot - node.radius
                 node.vel.y = -abs(node.vel.y)
             }
+
+            val activeSafeZone = if (state == EngineState.TITLE) titleSafeZoneRect else homeSafeZoneRect
+            if (isHomeShowcase && !activeSafeZone.isEmpty) {
+                val pad = node.radius + 4f * density
+                val sL = activeSafeZone.left - pad
+                val sT = activeSafeZone.top - pad
+                val sR = activeSafeZone.right + pad
+                val sB = activeSafeZone.bottom + pad
+                if (node.pos.x > sL && node.pos.x < sR && node.pos.y > sT && node.pos.y < sB) {
+                    val penL = node.pos.x - sL
+                    val penR = sR - node.pos.x
+                    val penT = node.pos.y - sT
+                    val penB = sB - node.pos.y
+                    val minPen = min(min(penL, penR), min(penT, penB))
+                    when (minPen) {
+                        penL -> {
+                            node.pos.x = sL
+                            node.vel.x = -abs(node.vel.x)
+                        }
+                        penR -> {
+                            node.pos.x = sR
+                            node.vel.x = abs(node.vel.x)
+                        }
+                        penT -> {
+                            node.pos.y = sT
+                            node.vel.y = -abs(node.vel.y)
+                        }
+                        else -> {
+                            node.pos.y = sB
+                            node.vel.y = abs(node.vel.y)
+                        }
+                    }
+                }
+            }
         }
     }
 
@@ -1135,6 +1261,13 @@ class LoopEngine(
                 return
             }
 
+            if (state == EngineState.TITLE) {
+                if (!titleStartRect.isEmpty && titleStartRect.contains(x, y)) {
+                    transitionTitleToHomeInternal()
+                }
+                return
+            }
+
             if (muteButtonRect.contains(x, y)) {
                 val nowMuted = soundManager.toggleMute()
                 prefs.edit().putBoolean(KEY_MUTED, nowMuted).apply()
@@ -1142,11 +1275,8 @@ class LoopEngine(
             }
 
             when (state) {
+                EngineState.TITLE -> return
                 EngineState.HOME -> {
-                    if (shopButtonRect.contains(x, y)) {
-                        openShopInternal()
-                        return
-                    }
                     handleHomeTouch(x, y)
                     return
                 }
@@ -1274,7 +1404,7 @@ class LoopEngine(
         }
     }
 
-    private fun openShopInternal() {
+    private fun openShopInternal(initialTab: ShopTab = ShopTab.UPGRADES) {
         if (state != EngineState.SHOP) {
             previousStateBeforeShop = state
         }
@@ -1282,7 +1412,7 @@ class LoopEngine(
         state = EngineState.SHOP
         isDrawing = false
         lassoPath.clear()
-        shopScreen.onEnter(totalCoins)
+        shopScreen.onEnter(totalCoins, initialTab)
     }
 
     private fun closeShopInternal() {
@@ -1300,7 +1430,8 @@ class LoopEngine(
                 hapticManager.vibrateGraze()
             }
             homePlayRect.contains(x, y) -> startNewRunInternal(forceTutorial = false)
-            homeShopRect.contains(x, y) -> openShopInternal()
+            homeShopRect.contains(x, y) -> openShopInternal(ShopTab.UPGRADES)
+            !homeVipRect.isEmpty && homeVipRect.contains(x, y) -> openShopInternal(ShopTab.VIP_DROPS)
             homeHowToPlayRect.contains(x, y) -> startNewRunInternal(forceTutorial = true)
         }
     }

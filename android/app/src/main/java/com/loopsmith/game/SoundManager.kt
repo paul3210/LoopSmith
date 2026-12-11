@@ -28,6 +28,7 @@ class SoundManager {
     private val feverFanfareBuffer: ShortArray
     private val gameOverThudBuffer: ShortArray
     private val emptyLoopBuffer: ShortArray
+    private val startTransitionBuffer: ShortArray
 
     init {
         val pentatonic = floatArrayOf(440.00f, 493.88f, 554.37f, 659.25f, 739.99f, 880.00f, 987.77f, 1108.73f)
@@ -54,6 +55,7 @@ class SoundManager {
             amplitude = 0.20f,
             triangleMix = 0.55f
         )
+        startTransitionBuffer = synthesizeStartTransition(durationSec = 0.19f, amplitude = 0.34f)
     }
 
     fun isMuted(): Boolean = muted.get()
@@ -129,6 +131,11 @@ class SoundManager {
     fun playEmptyLoop() {
         if (muted.get() || released.get()) return
         playBufferAsync(emptyLoopBuffer)
+    }
+
+    fun playStartTransition() {
+        if (muted.get() || released.get()) return
+        playBufferAsync(startTransitionBuffer)
     }
 
     private fun playBufferAsync(samples: ShortArray) {
@@ -305,6 +312,31 @@ class SoundManager {
             val env = exp((-5.0 * t)).toFloat()
             val sampleVal = ((sin(phaseSub) * 0.65 + tri * 0.25 + lp * 0.35) * amplitude * env)
                 .coerceIn(-1.0, 1.0)
+            out[i] = (sampleVal * Short.MAX_VALUE).toInt().toShort()
+        }
+        return out
+    }
+
+    private fun synthesizeStartTransition(durationSec: Float, amplitude: Float): ShortArray {
+        val count = (sampleRate * durationSec).toInt().coerceAtLeast(1)
+        val out = ShortArray(count)
+        var phaseSweep = 0.0
+        var phaseChime = 0.0
+        val clickSamples = (sampleRate * 0.016f).toInt().coerceAtLeast(1)
+
+        for (i in 0 until count) {
+            val t = i.toFloat() / count
+            val sweepFreq = 260f + 720f * (t * t)
+            phaseSweep += (2.0 * PI * sweepFreq) / sampleRate
+            phaseChime += (2.0 * PI * 1046.5f) / sampleRate
+
+            val clickEnv = if (i < clickSamples) (1f - i.toFloat() / clickSamples) else 0f
+            val click = sin(2.0 * PI * 1850f * i / sampleRate) * clickEnv * 0.65
+
+            val whooshEnv = (if (t < 0.12f) t / 0.12f else 1f) * exp((-6.2 * t)).toFloat()
+            val whoosh = (sin(phaseSweep) * 0.72 + sin(phaseChime) * 0.28 * t) * whooshEnv
+
+            val sampleVal = ((click + whoosh) * amplitude).coerceIn(-1.0, 1.0)
             out[i] = (sampleVal * Short.MAX_VALUE).toInt().toShort()
         }
         return out

@@ -333,6 +333,7 @@ interface ShopScreenProps {
   vipAdStamps: number;
   vipRemainingMs: number;
   megaVaultCooldownMs: number;
+  initialTab?: ArmoryTab;
   onClose: () => void;
   onPurchaseUpgrade: (upgrade: ArmoryUpgradeDef) => boolean;
   onSelectSkin: (skin: SkinDef) => 'equipped' | 'unlocked' | 'insufficient';
@@ -350,6 +351,7 @@ export const ShopScreen: React.FC<ShopScreenProps> = ({
   vipAdStamps,
   vipRemainingMs,
   megaVaultCooldownMs,
+  initialTab = 'UPGRADES',
   onClose,
   onPurchaseUpgrade,
   onSelectSkin,
@@ -362,13 +364,17 @@ export const ShopScreen: React.FC<ShopScreenProps> = ({
   const particlesRef = useRef<BurstParticle[]>([]);
   const popupsRef = useRef<FloatingPopup[]>([]);
 
-  const [activeTab, setActiveTab] = useState<ArmoryTab>('UPGRADES');
+  const [activeTab, setActiveTab] = useState<ArmoryTab>(initialTab);
   const [displayedCoins, setDisplayedCoins] = useState(totalCoins);
   const prevCoinsRef = useRef(totalCoins);
   const [coinPopKey, setCoinPopKey] = useState(0);
   const [bouncedCard, setBouncedCard] = useState<string | null>(null);
   const [flashedSkin, setFlashedSkin] = useState<SkinId | null>(null);
   const [statusBanner, setStatusBanner] = useState<string | null>(null);
+
+  useEffect(() => {
+    setActiveTab(initialTab);
+  }, [initialTab]);
 
   const showBanner = (msg: string) => {
     setStatusBanner(msg);
