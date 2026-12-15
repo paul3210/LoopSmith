@@ -18,6 +18,7 @@ import android.view.SurfaceHolder
 import android.view.SurfaceView
 import java.util.Locale
 import kotlin.math.PI
+import kotlin.math.ceil
 import kotlin.math.cos
 import kotlin.math.max
 import kotlin.math.min
@@ -272,7 +273,21 @@ class GameView(
                 drawParticles(canvas)
                 drawCallouts(canvas)
             }
-            EngineState.PLAYING, EngineState.SHOP -> Unit
+            EngineState.PLAYING -> {
+                when (engine.adBreakPhase) {
+                    AdBreakPhase.WARNING_PILL -> drawAdBreakWarningPill(canvas, w)
+                    AdBreakPhase.PRE_AD_COUNTDOWN, AdBreakPhase.AD_SHOWING -> {
+                        engine.adWatchNowRect.setEmpty()
+                        drawScheduledAdCountdownModal(canvas, w, h)
+                    }
+                    AdBreakPhase.NONE -> engine.adWatchNowRect.setEmpty()
+                }
+            }
+            EngineState.SHOP -> engine.adWatchNowRect.setEmpty()
+        }
+
+        if (engine.state != EngineState.PLAYING) {
+            engine.adWatchNowRect.setEmpty()
         }
 
         engine.statusToast?.let { toast ->
@@ -1815,6 +1830,117 @@ class GameView(
         monoPaint.textSize = 9.5f * density
         monoPaint.color = textColor
         canvas.drawText(label, rect.centerX(), rect.centerY() + 3.4f * density, monoPaint)
+    }
+
+    private fun drawAdBreakWarningPill(canvas: Canvas, w: Float) {
+        val slide = engine.adWarningSlideProgress.coerceIn(0f, 1f)
+        val ease = 1f - (1f - slide) * (1f - slide)
+        val pillH = 34f * density
+        val targetTop = 70f * density
+        val pillTop = -44f * density + (targetTop + 44f * density) * ease
+        val pillW = min(w - 16f * density, 360f * density)
+        val left = (w - pillW) * 0.5f
+        val pillRect = RectF(left, pillTop, left + pillW, pillTop + pillH)
+        val radius = pillH * 0.5f
+
+        fillPaint.color = Color.argb(226, 13, 19, 34)
+        canvas.drawRoundRect(pillRect, radius, radius, fillPaint)
+        strokePaint.color = withAlpha(cyanColor, 185)
+        strokePaint.strokeWidth = 1.2f * density
+        canvas.drawRoundRect(pillRect, radius, radius, strokePaint)
+
+        // Watch Now (+50 Coins) pill button anchored right
+        val btnLabel = "Watch Now (+50 Coins)"
+        monoPaint.textSize = 7.8f * density
+        val maxBtnW = pillW * 0.43f
+        val measuredBtnW = monoPaint.measureText(btnLabel) + 14f * density
+        if (measuredBtnW > maxBtnW) {
+            monoPaint.textSize = max(6.4f * density, 7.8f * density * ((maxBtnW - 10f * density) / max(1f, monoPaint.measureText(btnLabel))))
+        }
+        val btnW = min(maxBtnW, monoPaint.measureText(btnLabel) + 14f * density)
+        val btnH = 24f * density
+        val btnRight = pillRect.right - 6f * density
+        val btnTop = pillRect.centerY() - btnH * 0.5f
+        val btnRect = RectF(btnRight - btnW, btnTop, btnRight, btnTop + btnH)
+        engine.adWatchNowRect.set(btnRect.left - 3f * density, btnRect.top - 4f * density, btnRect.right + 3f * density, btnRect.bottom + 4f * density)
+
+        fillPaint.color = goldColor
+        canvas.drawRoundRect(btnRect, btnH * 0.5f, btnH * 0.5f, fillPaint)
+        monoPaint.textAlign = Paint.Align.CENTER
+        monoPaint.color = bgColor
+        canvas.drawText(btnLabel, btnRect.centerX(), btnRect.centerY() + 2.7f * density, monoPaint)
+
+        // Pulsing status dot + live countdown copy on left
+        val dotPulse = 0.65f + 0.35f * sin(engine.timeSec * 7f)
+        val dotX = pillRect.left + 13f * density
+        val dotY = pillRect.centerY()
+        fillPaint.color = withAlpha(goldColor, (240 * dotPulse).toInt())
+        canvas.drawCircle(dotX, dotY, 3.2f * density, fillPaint)
+
+        val secs = ceil(engine.adWarningRemainingSec.toDouble()).toInt().coerceIn(1, 30)
+        val msg = "Ad break in ${secs}s — Finish your loop!"
+        val textLeft = pillRect.left + 21f * density
+        val maxMsgW = (btnRect.left - 8f * density - textLeft).coerceAtLeast(60f * density)
+        monoPaint.textAlign = Paint.Align.LEFT
+        monoPaint.color = Color.WHITE
+        var msgSz = 8.4f * density
+        monoPaint.textSize = msgSz
+        val msgW = monoPaint.measureText(msg)
+        if (msgW > maxMsgW) {
+            msgSz = max(6.4f * density, msgSz * (maxMsgW / msgW))
+            monoPaint.textSize = msgSz
+        }
+        canvas.drawText(msg, textLeft, pillRect.centerY() + 2.9f * density, monoPaint)
+    }
+
+    private fun drawScheduledAdCountdownModal(canvas: Canvas, w: Float, h: Float) {
+        fillPaint.color = Color.argb(228, 9, 12, 20)
+        canvas.drawRect(0f, 0f, w, h, fillPaint)
+
+        val cx = w * 0.5f
+        val cy = h * 0.5f
+        val cardW = min(w - 32f * density, 304f * density)
+        val cardH = 158f * density
+        reusableRect.set(cx - cardW * 0.5f, cy - cardH * 0.5f, cx + cardW * 0.5f, cy + cardH * 0.5f)
+
+        fillPaint.color = Color.argb(248, 15, 22, 38)
+        canvas.drawRoundRect(reusableRect, 18f * density, 18f * density, fillPaint)
+        strokePaint.color = withAlpha(cyanColor, 185)
+        strokePaint.strokeWidth = 1.6f * density
+        canvas.drawRoundRect(reusableRect, 18f * density, 18f * density, strokePaint)
+
+        val badgeR = 24f * density
+        val badgeCy = reusableRect.top + 48f * density
+        fillPaint.color = Color.argb(225, 20, 31, 56)
+        canvas.drawCircle(cx, badgeCy, badgeR, fillPaint)
+        strokePaint.color = goldColor
+        strokePaint.strokeWidth = 2.2f * density
+        canvas.drawCircle(cx, badgeCy, badgeR, strokePaint)
+
+        val digit = if (engine.adBreakPhase == AdBreakPhase.AD_SHOWING) {
+            1
+        } else {
+            ceil(engine.adPreCountdownSec.toDouble()).toInt().coerceIn(1, 3)
+        }
+        textPaint.textAlign = Paint.Align.CENTER
+        textPaint.textSize = 22f * density
+        textPaint.color = goldColor
+        canvas.drawText(digit.toString(), cx, badgeCy + 7.5f * density, textPaint)
+
+        textPaint.textAlign = Paint.Align.CENTER
+        textPaint.textSize = 14.5f * density
+        textPaint.color = Color.WHITE
+        canvas.drawText("Commercial break in 3... 2... 1...", cx, reusableRect.top + 104f * density, textPaint)
+
+        monoPaint.textAlign = Paint.Align.CENTER
+        monoPaint.textSize = 9.5f * density
+        monoPaint.color = cyanColor
+        val sub = if (engine.adBreakPhase == AdBreakPhase.AD_SHOWING) {
+            "OPENING AD BREAK · GAME PAUSED"
+        } else {
+            "STARTING IN ${digit}S · AUDIO MUTED"
+        }
+        canvas.drawText(sub, cx, reusableRect.top + 128f * density, monoPaint)
     }
 
     private fun drawRevivePromptOverlay(canvas: Canvas, w: Float, h: Float) {

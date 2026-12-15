@@ -34,6 +34,7 @@ import {
 type NodeType = 'CYAN' | 'GOLD' | 'MAGENTA_PULSE' | 'RED_HAZARD';
 type TempoWave = 'ESCALATING_HAZARDS' | 'GOLD_RUSH';
 type EngineState = 'TITLE' | 'HOME' | 'PLAYING' | 'PAUSED' | 'REVIVE_PROMPT' | 'GAME_OVER';
+type AdBreakPhase = 'NONE' | 'WARNING_PILL' | 'PRE_AD_COUNTDOWN' | 'AD_SHOWING';
 
 interface GameNode {
   id: number;
@@ -117,6 +118,10 @@ const VIP_REQUIRED_ADS = 5;
 const VIP_24H_MS = 86_400_000;
 const MEGA_VAULT_COOLDOWN_MS = 15 * 60 * 1000;
 const DAILY_STREAK_COINS = [50, 100, 150, 200, 300, 400, 750];
+const SCHEDULED_AD_INTERVAL_SEC = 180;
+const SCHEDULED_AD_WARNING_SEC = 30;
+const SCHEDULED_AD_MODAL_SEC = 3;
+const WATCH_NOW_BONUS_COINS = 50;
 
 type MissionType =
   | 'SCORE_SINGLE_RUN'
@@ -441,6 +446,9 @@ export const LoopSmithCanvas: React.FC = () => {
     waveTimeRemaining: 45,
     gameOverReason: '',
     tutorialActive: false,
+    adBreakPhase: 'NONE' as AdBreakPhase,
+    adWarningRemaining: 0,
+    adPreCountdown: 0,
   }));
 
   const simRef = useRef({
@@ -484,6 +492,11 @@ export const LoopSmithCanvas: React.FC = () => {
     runSurvivalSec: 0,
     lastMissionSurvivalSec: 0,
     gameOverReason: '',
+    activeGameplaySec: 0,
+    adBreakPhase: 'NONE' as AdBreakPhase,
+    adWarningRemaining: 0,
+    adPreCountdown: 0,
+    interstitialPreloaded: true,
     nodeTimer: 0.25,
     hazardTimer: 0.85,
     isDrawing: false,
@@ -530,8 +543,9 @@ export const LoopSmithCanvas: React.FC = () => {
   }, []);
 
   useEffect(() => {
-    webSoundEngine.enabled = !muted;
-  }, [muted]);
+    const adMuted = hud.adBreakPhase === 'PRE_AD_COUNTDOWN' || hud.adBreakPhase === 'AD_SHOWING';
+    webSoundEngine.enabled = !muted && !adMuted;
+  }, [muted, hud.adBreakPhase]);
 
   useEffect(() => {
     simRef.current.shopOpen = shopOpen;
@@ -572,6 +586,9 @@ export const LoopSmithCanvas: React.FC = () => {
       waveTimeRemaining: s.waveRemaining,
       gameOverReason: s.gameOverReason,
       tutorialActive: s.tutorialActive,
+      adBreakPhase: s.adBreakPhase,
+      adWarningRemaining: s.adWarningRemaining,
+      adPreCountdown: s.adPreCountdown,
     });
   }, []);
 
@@ -794,6 +811,12 @@ export const LoopSmithCanvas: React.FC = () => {
     s.fever = 0;
     s.feverTime = 0;
     s.combo = 1;
+    s.adBreakPhase = 'NONE';
+    s.adWarningRemaining = 0;
+    s.adPreCountdown = 0;
+    if (s.activeGameplaySec > SCHEDULED_AD_INTERVAL_SEC) {
+      s.activeGameplaySec = SCHEDULED_AD_INTERVAL_SEC;
+    }
     for (let i = 0; i < 6; i++) spawnStandardOrBonus(s);
     for (let i = 0; i < 2; i++) spawnHazard(s);
     const safeL = Math.max(38, s.width * 0.11);
@@ -876,6 +899,12 @@ export const LoopSmithCanvas: React.FC = () => {
       s.callouts = [];
       s.grazedIds.clear();
       s.isDrawing = false;
+      s.adBreakPhase = 'NONE';
+      s.adWarningRemaining = 0;
+      s.adPreCountdown = 0;
+      if (s.activeGameplaySec > SCHEDULED_AD_INTERVAL_SEC) {
+        s.activeGameplaySec = SCHEDULED_AD_INTERVAL_SEC;
+      }
       s.nodeTimer = 0.25;
       s.hazardTimer = 0.85;
       s.runCount += 1;
@@ -968,6 +997,12 @@ export const LoopSmithCanvas: React.FC = () => {
       s.isDrawing = false;
       s.lasso = [];
       s.grazedIds.clear();
+      s.adBreakPhase = 'NONE';
+      s.adWarningRemaining = 0;
+      s.adPreCountdown = 0;
+      if (s.activeGameplaySec > SCHEDULED_AD_INTERVAL_SEC) {
+        s.activeGameplaySec = SCHEDULED_AD_INTERVAL_SEC;
+      }
       if (s.runCoins > 0) {
         s.totalCoins += s.runCoins;
       }
@@ -1381,12 +1416,52 @@ export const LoopSmithCanvas: React.FC = () => {
             finalizeGameOver(s, s.pendingBreachReason);
           }
         } else if (s.state === 'PLAYING') {
-          if (s.reviveInvuln > 0) {
-            s.reviveInvuln = Math.max(0, s.reviveInvuln - dt);
-          }
-          if (s.hitStop > 0) {
-            s.hitStop = Math.max(0, s.hitStop - dt);
+          if (s.adBreakPhase === 'PRE_AD_COUNTDOWN') {
+            s.adPreCountdown -= dt;
+            if (s.adPreCountdown <= 0) {
+              s.adPreCountdown = 0;
+              s.adBreakPhase = 'AD_SHOWING';
+              syncHud();
+            }
+          } else if (s.adBreakPhase === 'AD_SHOWING') {
+            // Frozen while interstitial ad is displayed
           } else {
+            if (!s.tutorialActive) {
+              if (s.isVip) {
+                if (s.adBreakPhase === 'WARNING_PILL') {
+                  s.adBreakPhase = 'NONE';
+                  s.adWarningRemaining = 0;
+                  syncHud();
+                }
+              } else if (s.adBreakPhase === 'WARNING_PILL') {
+                s.adWarningRemaining -= dt;
+                if (s.adWarningRemaining <= 0) {
+                  s.isDrawing = false;
+                  s.lasso = [];
+                  s.grazedIds.clear();
+                  s.adBreakPhase = 'PRE_AD_COUNTDOWN';
+                  s.adPreCountdown = SCHEDULED_AD_MODAL_SEC;
+                  s.adWarningRemaining = 0;
+                  webSoundEngine.enabled = false;
+                  syncHud();
+                }
+              } else {
+                s.activeGameplaySec += dt;
+                if (s.activeGameplaySec >= SCHEDULED_AD_INTERVAL_SEC && s.interstitialPreloaded) {
+                  s.adBreakPhase = 'WARNING_PILL';
+                  s.adWarningRemaining = SCHEDULED_AD_WARNING_SEC;
+                  syncHud();
+                }
+              }
+            }
+
+            if (s.adBreakPhase !== 'PRE_AD_COUNTDOWN') {
+              if (s.reviveInvuln > 0) {
+                s.reviveInvuln = Math.max(0, s.reviveInvuln - dt);
+              }
+              if (s.hitStop > 0) {
+                s.hitStop = Math.max(0, s.hitStop - dt);
+              } else {
             if (!s.tutorialActive) {
               if (s.combo > 1) {
                 s.comboTimer -= dt;
@@ -1495,6 +1570,8 @@ export const LoopSmithCanvas: React.FC = () => {
               if (s.isDrawing && s.lasso.length >= 2) {
                 checkSegment(s, s.lasso[s.lasso.length - 2], s.lasso[s.lasso.length - 1]);
               }
+            }
+          }
             }
           }
         }
@@ -1999,7 +2076,14 @@ export const LoopSmithCanvas: React.FC = () => {
 
   const handlePointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
     const s = simRef.current;
-    if (s.state !== 'PLAYING' || s.shopOpen) return;
+    if (
+      s.state !== 'PLAYING' ||
+      s.shopOpen ||
+      s.adBreakPhase === 'PRE_AD_COUNTDOWN' ||
+      s.adBreakPhase === 'AD_SHOWING'
+    ) {
+      return;
+    }
     if (s.tutorialActive) {
       s.tutorialActive = false;
       s.hasSeenTutorial = true;
@@ -2015,7 +2099,16 @@ export const LoopSmithCanvas: React.FC = () => {
 
   const handlePointerMove = (e: React.PointerEvent<HTMLCanvasElement>) => {
     const s = simRef.current;
-    if (s.state !== 'PLAYING' || s.shopOpen || !s.isDrawing || s.lasso.length === 0) return;
+    if (
+      s.state !== 'PLAYING' ||
+      s.shopOpen ||
+      s.adBreakPhase === 'PRE_AD_COUNTDOWN' ||
+      s.adBreakPhase === 'AD_SHOWING' ||
+      !s.isDrawing ||
+      s.lasso.length === 0
+    ) {
+      return;
+    }
     const pt = getPt(e);
     const last = s.lasso[s.lasso.length - 1];
     const dx = pt.x - last.x;
@@ -2326,6 +2419,45 @@ export const LoopSmithCanvas: React.FC = () => {
     syncHud();
   };
 
+  const handleWatchNowAdBreak = () => {
+    const s = simRef.current;
+    if (s.state !== 'PLAYING' || s.adBreakPhase !== 'WARNING_PILL') return;
+    s.isDrawing = false;
+    s.lasso = [];
+    s.grazedIds.clear();
+    s.totalCoins += WATCH_NOW_BONUS_COINS;
+    localStorage.setItem(KEY_COINS, String(s.totalCoins));
+    s.callouts.push({
+      text: `+${WATCH_NOW_BONUS_COINS} COINS!`,
+      x: s.width * 0.5,
+      y: s.height * 0.25,
+      vy: -32,
+      color: '#FFB800',
+      life: 1.2,
+      maxLife: 1.2,
+      scale: 1.2,
+    });
+    s.adBreakPhase = 'PRE_AD_COUNTDOWN';
+    s.adPreCountdown = SCHEDULED_AD_MODAL_SEC;
+    s.adWarningRemaining = 0;
+    webSoundEngine.enabled = false;
+    syncHud();
+  };
+
+  const handleCloseScheduledInterstitial = () => {
+    const s = simRef.current;
+    s.activeGameplaySec = 0;
+    s.adBreakPhase = 'NONE';
+    s.adWarningRemaining = 0;
+    s.adPreCountdown = 0;
+    s.interstitialPreloaded = true;
+    if (s.state === 'PLAYING') {
+      s.reviveInvuln = Math.max(s.reviveInvuln, 1.5);
+    }
+    webSoundEngine.enabled = !muted;
+    syncHud();
+  };
+
   const equippedSkinDef = SKIN_OPTIONS.find((item) => item.id === equippedSkin) ?? SKIN_OPTIONS[0];
   const readyMissionCount = missions.filter((m) => m.completed).length;
 
@@ -2494,6 +2626,67 @@ export const LoopSmithCanvas: React.FC = () => {
               </div>
             </div>
           )}
+
+          {/* NON-BLOCKING 30s AD BREAK WARNING PILL (top of gameplay HUD) */}
+          {!shopOpen && hud.state === 'PLAYING' && hud.adBreakPhase === 'WARNING_PILL' && (
+            <div className="pointer-events-none absolute inset-x-2.5 top-[66px] z-20 flex justify-center animate-[fadeSlideDown_240ms_ease-out]">
+              <div className="pointer-events-auto flex items-center justify-between gap-2 w-full max-w-[356px] rounded-full border border-[#00F0FF]/70 bg-[#0D1322]/90 backdrop-blur-md pl-3 pr-1.5 py-1.5 shadow-[0_0_20px_rgba(0,240,255,0.22)]">
+                <div className="flex items-center gap-2 min-w-0">
+                  <span className="w-2 h-2 rounded-full bg-[#FFB800] animate-pulse shrink-0" />
+                  <span className="font-mono text-[9.5px] font-bold text-white truncate tabular-nums">
+                    Ad break in {Math.max(1, Math.min(30, Math.ceil(hud.adWarningRemaining)))}s — Finish your loop!
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  onClick={handleWatchNowAdBreak}
+                  className="shrink-0 px-2.5 py-1 rounded-full bg-[#FFB800] hover:brightness-110 font-mono text-[8.5px] font-extrabold text-[#090C14] transition-all active:scale-95"
+                >
+                  Watch Now (+50 Coins)
+                </button>
+              </div>
+            </div>
+          )}
+
+          {/* SCHEDULED COMMERCIAL BREAK 3..2..1 & INTERSTITIAL MODAL */}
+          {!shopOpen &&
+            hud.state === 'PLAYING' &&
+            (hud.adBreakPhase === 'PRE_AD_COUNTDOWN' || hud.adBreakPhase === 'AD_SHOWING') && (
+              <div className="absolute inset-0 z-30 flex items-center justify-center bg-[#090C14]/88 backdrop-blur-sm p-5 text-center">
+                {hud.adBreakPhase === 'PRE_AD_COUNTDOWN' ? (
+                  <div className="w-full max-w-[300px] rounded-2xl border border-[#00F0FF]/70 bg-gradient-to-b from-[#0F1626] to-[#141D33] p-5 shadow-[0_0_28px_rgba(0,240,255,0.24)]">
+                    <div className="mx-auto w-12 h-12 rounded-full border-2 border-[#FFB800] bg-[#141F38] flex items-center justify-center font-display text-2xl font-extrabold text-[#FFB800] tabular-nums">
+                      {Math.max(1, Math.min(3, Math.ceil(hud.adPreCountdown)))}
+                    </div>
+                    <div className="mt-3 font-display text-sm font-extrabold text-white">
+                      Commercial break in 3... 2... 1...
+                    </div>
+                    <div className="mt-1 font-mono text-[9.5px] font-semibold text-[#00F0FF] tracking-wider">
+                      STARTING IN {Math.max(1, Math.min(3, Math.ceil(hud.adPreCountdown)))}S · AUDIO MUTED
+                    </div>
+                  </div>
+                ) : (
+                  <div className="w-full max-w-[310px] rounded-2xl border border-[#FFB800]/75 bg-gradient-to-b from-[#0D1322] to-[#141D33] p-5 shadow-[0_0_32px_rgba(255,184,0,0.22)]">
+                    <div className="font-mono text-[9.5px] font-bold tracking-widest text-[#FFB800]">
+                      INTERSTITIAL AD BREAK
+                    </div>
+                    <div className="mt-2 font-display text-base font-extrabold text-white">
+                      Ad Preview Running
+                    </div>
+                    <div className="mt-1.5 font-mono text-[10px] text-slate-300 leading-relaxed">
+                      Gameplay & audio stay paused until dismissed. Next 180s timer resets on close.
+                    </div>
+                    <button
+                      type="button"
+                      onClick={handleCloseScheduledInterstitial}
+                      className="mt-4 w-full h-10 rounded-full bg-[#00F0FF] hover:bg-cyan-300 font-display text-xs font-extrabold text-[#090C14] transition-colors"
+                    >
+                      CLOSE AD &amp; RESUME
+                    </button>
+                  </div>
+                )}
+              </div>
+            )}
 
           {/* INITIAL TITLE / START SCREEN OVERLAY */}
           {hud.state === 'TITLE' && !shopOpen && (

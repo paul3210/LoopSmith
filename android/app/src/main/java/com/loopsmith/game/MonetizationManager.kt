@@ -505,6 +505,51 @@ class MonetizationManager(
         ad.show(activity)
     }
 
+    fun isInterstitialReady(): Boolean = isOnline() && !isVip() && interstitialAd != null
+
+    fun showScheduledInterstitial(activity: Activity, onAdClosed: () -> Unit) {
+        if (isVip() || !isOnline()) {
+            if (!isVip()) preloadInterstitialAdIfNeeded()
+            mainHandler.post { onAdClosed() }
+            return
+        }
+
+        val ad = interstitialAd
+        if (ad == null) {
+            preloadInterstitialAdIfNeeded()
+            mainHandler.post { onAdClosed() }
+            return
+        }
+
+        interstitialAd = null
+        ad.fullScreenContentCallback = object : FullScreenContentCallback() {
+            override fun onAdShowedFullScreenContent() {
+                interstitialAd = null
+                roundsSinceLastInterstitial = 0
+                lastInterstitialShownAtMs = System.currentTimeMillis()
+            }
+
+            override fun onAdDismissedFullScreenContent() {
+                interstitialAd = null
+                preloadInterstitialAdIfNeeded()
+                mainHandler.post {
+                    onStateChanged()
+                    onAdClosed()
+                }
+            }
+
+            override fun onAdFailedToShowFullScreenContent(adError: AdError) {
+                interstitialAd = null
+                preloadInterstitialAdIfNeeded()
+                mainHandler.post {
+                    onStateChanged()
+                    onAdClosed()
+                }
+            }
+        }
+        ad.show(activity)
+    }
+
     private fun getInstallerPackageNameCompat(): String? {
         return try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {

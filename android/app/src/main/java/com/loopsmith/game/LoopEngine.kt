@@ -66,6 +66,13 @@ enum class EngineState {
     SHOP
 }
 
+enum class AdBreakPhase {
+    NONE,
+    WARNING_PILL,
+    PRE_AD_COUNTDOWN,
+    AD_SHOWING
+}
+
 enum class NodeType(
     val basePoints: Int,
     val coinReward: Int,
@@ -221,6 +228,7 @@ interface MonetizationHost {
         onUnavailable: () -> Unit = {}
     )
     fun requestPostRunInterstitial(watchedRewardedAdInRound: Boolean)
+    fun requestScheduledInterstitialBreak(onAdClosed: () -> Unit)
 }
 
 class LoopEngine(
@@ -353,6 +361,20 @@ class LoopEngine(
         private set
     private var pendingBreachReason: String = "HAZARD COLLISION"
     private var breachPoint: Point2D? = null
+
+    // Scheduled 180s interstitial break & non-blocking 30s warning pop-up
+    var activeGameplaySec: Float = 0f
+        private set
+    var adBreakPhase: AdBreakPhase = AdBreakPhase.NONE
+        private set
+    var adWarningRemainingSec: Float = 0f
+        private set
+    var adWarningSlideProgress: Float = 0f
+        private set
+    var adPreCountdownSec: Float = 0f
+        private set
+    val adWatchNowRect = RectF()
+    private var wasMutedBeforeScheduledAd: Boolean = false
 
     // VIP Elite Ability Suite states
     var empUsedThisRun: Boolean = false
@@ -605,6 +627,7 @@ class LoopEngine(
         slowMoTimer = 0f
         slowMoCooldown = 0f
         droneInitialized = false
+        clearTransientAdBreakOverlay()
 
         if (width > 0f && height > 0f) {
             repeat(6) { spawnStandardOrBonusNode() }
@@ -687,6 +710,7 @@ class LoopEngine(
         slowMoTimer = 0f
         slowMoCooldown = 0f
         droneInitialized = false
+        clearTransientAdBreakOverlay()
 
         if (width > 0f && height > 0f) {
             repeat(7) { spawnStandardOrBonusNode() }
@@ -718,6 +742,7 @@ class LoopEngine(
         isWaitingForReviveAd = false
         reviveInvulnTimer = 0f
         breachPoint = null
+        clearTransientAdBreakOverlay()
 
         empUsedThisRun = false
         lastArenaTapMs = 0L
@@ -868,10 +893,14 @@ class LoopEngine(
                     true
                 }
                 EngineState.PLAYING -> {
-                    state = EngineState.PAUSED
-                    isDrawing = false
-                    lassoPath.clear()
-                    true
+                    if (adBreakPhase == AdBreakPhase.PRE_AD_COUNTDOWN || adBreakPhase == AdBreakPhase.AD_SHOWING) {
+                        true
+                    } else {
+                        state = EngineState.PAUSED
+                        isDrawing = false
+                        lassoPath.clear()
+                        true
+                    }
                 }
                 EngineState.PAUSED -> {
                     state = EngineState.PLAYING
@@ -953,6 +982,48 @@ class LoopEngine(
             }
 
             if (state != EngineState.PLAYING) return
+
+            if (adBreakPhase == AdBreakPhase.PRE_AD_COUNTDOWN) {
+                adPreCountdownSec -= dt
+                if (adPreCountdownSec <= 0f) {
+                    adPreCountdownSec = 0f
+                    adBreakPhase = AdBreakPhase.AD_SHOWING
+                    monetizationHost.requestScheduledInterstitialBreak {
+                        onScheduledInterstitialClosed()
+                    }
+                }
+                return
+            }
+
+            if (adBreakPhase == AdBreakPhase.AD_SHOWING) {
+                return
+            }
+
+            if (!isTutorialActive) {
+                if (isVip()) {
+                    if (adBreakPhase == AdBreakPhase.WARNING_PILL) {
+                        clearTransientAdBreakOverlay()
+                    }
+                } else if (adBreakPhase == AdBreakPhase.WARNING_PILL) {
+                    adWarningSlideProgress = min(1f, adWarningSlideProgress + dt * 6f)
+                    adWarningRemainingSec -= dt
+                    if (adWarningRemainingSec <= 0f) {
+                        beginScheduledAdFreezeAndCountdownInternal(awardWatchNowBonus = false)
+                        return
+                    }
+                } else {
+                    activeGameplaySec += dt
+                    if (activeGameplaySec >= SCHEDULED_AD_INTERVAL_SEC) {
+                        if (monetizationManager.isInterstitialReady()) {
+                            adBreakPhase = AdBreakPhase.WARNING_PILL
+                            adWarningRemainingSec = SCHEDULED_AD_WARNING_SEC
+                            adWarningSlideProgress = 0f
+                        } else {
+                            monetizationManager.preloadInterstitial()
+                        }
+                    }
+                }
+            }
 
             if (reviveInvulnTimer > 0f) {
                 reviveInvulnTimer = max(0f, reviveInvulnTimer - dt)
@@ -1310,6 +1381,16 @@ class LoopEngine(
                     return
                 }
                 EngineState.PLAYING -> {
+                    if (adBreakPhase == AdBreakPhase.PRE_AD_COUNTDOWN || adBreakPhase == AdBreakPhase.AD_SHOWING) {
+                        return
+                    }
+                    if (adBreakPhase == AdBreakPhase.WARNING_PILL &&
+                        !adWatchNowRect.isEmpty &&
+                        adWatchNowRect.contains(x, y)
+                    ) {
+                        beginScheduledAdFreezeAndCountdownInternal(awardWatchNowBonus = true)
+                        return
+                    }
                     if (pauseButtonRect.contains(x, y)) {
                         state = EngineState.PAUSED
                         isDrawing = false
@@ -1360,7 +1441,12 @@ class LoopEngine(
                 return
             }
 
-            if (state != EngineState.PLAYING || !isDrawing || lassoPath.isEmpty()) return
+            if (state != EngineState.PLAYING ||
+                adBreakPhase == AdBreakPhase.PRE_AD_COUNTDOWN ||
+                adBreakPhase == AdBreakPhase.AD_SHOWING ||
+                !isDrawing ||
+                lassoPath.isEmpty()
+            ) return
 
             val pt = Point2D(x, y)
             val minSeg = 12f * density
@@ -1403,6 +1489,11 @@ class LoopEngine(
         synchronized(lock) {
             if (state == EngineState.SHOP) {
                 shopScreen.onTouchEnd(x, y, this)
+                return
+            }
+            if (state == EngineState.PLAYING &&
+                (adBreakPhase == AdBreakPhase.PRE_AD_COUNTDOWN || adBreakPhase == AdBreakPhase.AD_SHOWING)
+            ) {
                 return
             }
             isDrawing = false
@@ -2899,6 +2990,7 @@ class LoopEngine(
         isDrawing = false
         lassoPath.clear()
         grazedHazardIds.clear()
+        clearTransientAdBreakOverlay()
 
         val activeTrial = trialTrail
         if (activeTrial != null) {
@@ -2924,6 +3016,54 @@ class LoopEngine(
         updateMissionsForType(MissionType.COMPLETE_RUNS, 1, isCumulative = true)
 
         monetizationHost.requestPostRunInterstitial(rewardedAdShownThisRun)
+    }
+
+    private fun clearTransientAdBreakOverlay() {
+        adBreakPhase = AdBreakPhase.NONE
+        adWarningRemainingSec = 0f
+        adWarningSlideProgress = 0f
+        adPreCountdownSec = 0f
+        adWatchNowRect.setEmpty()
+        if (activeGameplaySec > SCHEDULED_AD_INTERVAL_SEC) {
+            activeGameplaySec = SCHEDULED_AD_INTERVAL_SEC
+        }
+    }
+
+    private fun beginScheduledAdFreezeAndCountdownInternal(awardWatchNowBonus: Boolean) {
+        isDrawing = false
+        lassoPath.clear()
+        grazedHazardIds.clear()
+        adWatchNowRect.setEmpty()
+
+        if (awardWatchNowBonus) {
+            totalCoins += WATCH_NOW_BONUS_COINS
+            prefs.edit().putInt(KEY_TOTAL_COINS, totalCoins).apply()
+            hapticManager.vibrateLoopClosure()
+            showToast("+${WATCH_NOW_BONUS_COINS} Coins! Starting Ad Break...")
+        }
+
+        wasMutedBeforeScheduledAd = soundManager.isMuted()
+        soundManager.setMuted(true)
+        adBreakPhase = AdBreakPhase.PRE_AD_COUNTDOWN
+        adPreCountdownSec = SCHEDULED_AD_MODAL_SEC
+        adWarningRemainingSec = 0f
+        adWarningSlideProgress = 0f
+    }
+
+    private fun onScheduledInterstitialClosed() {
+        synchronized(lock) {
+            soundManager.setMuted(wasMutedBeforeScheduledAd)
+            activeGameplaySec = 0f
+            adBreakPhase = AdBreakPhase.NONE
+            adWarningRemainingSec = 0f
+            adWarningSlideProgress = 0f
+            adPreCountdownSec = 0f
+            adWatchNowRect.setEmpty()
+            if (state == EngineState.PLAYING) {
+                reviveInvulnTimer = max(reviveInvulnTimer, 1.5f)
+            }
+            monetizationManager.preloadInterstitial()
+        }
     }
 
     private fun spawnStandardOrBonusNode() {
@@ -3258,6 +3398,10 @@ class LoopEngine(
         private const val GOLD_RUSH_WAVE_SEC = 15f
         private const val FULL_CYCLE_SEC = ESCALATING_WAVE_SEC + GOLD_RUSH_WAVE_SEC
         const val REVIVE_COUNTDOWN_SEC = 3.0f
+        const val SCHEDULED_AD_INTERVAL_SEC = 180f
+        const val SCHEDULED_AD_WARNING_SEC = 30f
+        const val SCHEDULED_AD_MODAL_SEC = 3.0f
+        const val WATCH_NOW_BONUS_COINS = 50
 
         private val MISSION_POOL = listOf(
             MissionTemplate("score_1500", MissionType.SCORE_SINGLE_RUN, "Score 1,500 in 1 run", 1500, 60),

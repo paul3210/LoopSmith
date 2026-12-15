@@ -101,6 +101,12 @@ class MainActivity : ComponentActivity(), MonetizationHost {
         }
     }
 
+    override fun requestScheduledInterstitialBreak(onAdClosed: () -> Unit) {
+        runOnUiThread {
+            monetizationManager.showScheduledInterstitial(this, onAdClosed)
+        }
+    }
+
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
         if (hasFocus) {
