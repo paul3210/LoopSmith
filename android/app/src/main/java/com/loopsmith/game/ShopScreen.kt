@@ -198,6 +198,7 @@ class ShopScreen(
     private val dropCtaRect = RectF()
     private val megaVaultCardRect = RectF()
     private val megaVaultCtaRect = RectF()
+    private val megaVaultSkipRect = RectF()
 
     private val particles = ArrayList<ShopParticle>(128)
     private val popups = ArrayList<ShopPopupText>(24)
@@ -263,6 +264,24 @@ class ShopScreen(
                 color = goldColor,
                 life = 1.0f,
                 maxLife = 1.0f
+            )
+        )
+    }
+
+    fun triggerMegaVaultSkipCooldownFX() {
+        megaVaultBounceTimer = 0.45f
+        val bx = if (!megaVaultCardRect.isEmpty) megaVaultCardRect.centerX() else coinBadgeRect.centerX()
+        val by = if (!megaVaultCardRect.isEmpty) megaVaultCardRect.centerY() else coinBadgeRect.centerY()
+        spawnBurst(bx, by, emeraldColor, goldColor, 28)
+        popups.add(
+            ShopPopupText(
+                text = "COOLDOWN SKIPPED!",
+                x = bx,
+                y = by - 14f * density,
+                vy = -44f * density,
+                color = emeraldColor,
+                life = 0.95f,
+                maxLife = 0.95f
             )
         )
     }
@@ -459,6 +478,12 @@ class ShopScreen(
                     soundManager.playTrailTick(5)
                     hapticManager.vibrateGraze()
                     engine.requestSupplyDropFromArmory()
+                    return
+                }
+                if (!megaVaultSkipRect.isEmpty && (megaVaultSkipRect.contains(x, y) || (engine.getMegaVaultCooldownRemainingMs() > 0L && megaVaultCardRect.contains(x, y)))) {
+                    soundManager.playTrailTick(6)
+                    hapticManager.vibrateGraze()
+                    engine.requestSkipMegaVaultCooldownFromArmory()
                     return
                 }
                 if (!megaVaultCtaRect.isEmpty && (megaVaultCtaRect.contains(x, y) || megaVaultCardRect.contains(x, y))) {
@@ -1727,27 +1752,44 @@ class ShopScreen(
             paint = monoPaint
         )
 
-        megaVaultCtaRect.set(
-            megaVaultCardRect.left + innerPad,
-            megaVaultCardRect.bottom - 10f * density - dropBtnH,
-            megaVaultCardRect.right - innerPad,
-            megaVaultCardRect.bottom - 10f * density
-        )
+        val ctaLeft = megaVaultCardRect.left + innerPad
+        val ctaRight = megaVaultCardRect.right - innerPad
+        val ctaTop = megaVaultCardRect.bottom - 10f * density - dropBtnH
+        val ctaBot = megaVaultCardRect.bottom - 10f * density
         when {
             vaultOnCooldown -> {
+                megaVaultCtaRect.setEmpty()
+                val splitGap = 7f * density
+                val totalRowW = ctaRight - ctaLeft
+                val timerW = min(98f * density, totalRowW * 0.34f)
+                auxRect.set(ctaLeft, ctaTop, ctaLeft + timerW, ctaBot)
                 drawTactileBevelButton(
                     canvas = canvas,
-                    bounds = megaVaultCtaRect,
-                    label = "VAULT COOLDOWN · ${engine.getMegaVaultCooldownLabel()}",
+                    bounds = auxRect,
+                    label = engine.getMegaVaultCooldownLabel(),
                     isAffordable = false,
                     isActiveBadge = false,
                     isMaxed = false,
                     accentColor = goldColor,
                     showLockWhenUnaffordable = true
                 )
-                megaVaultCtaRect.setEmpty()
+
+                megaVaultSkipRect.set(auxRect.right + splitGap, ctaTop, ctaRight, ctaBot)
+                drawTactileBevelButton(
+                    canvas = canvas,
+                    bounds = megaVaultSkipRect,
+                    label = "Skip Wait (Watch Ad)",
+                    isAffordable = rewardReady,
+                    isActiveBadge = false,
+                    isMaxed = false,
+                    accentColor = goldColor,
+                    showLockWhenUnaffordable = false,
+                    pulsePhase = 1.9f
+                )
             }
             rewardReady -> {
+                megaVaultSkipRect.setEmpty()
+                megaVaultCtaRect.set(ctaLeft, ctaTop, ctaRight, ctaBot)
                 drawTactileBevelButton(
                     canvas = canvas,
                     bounds = megaVaultCtaRect,
@@ -1761,6 +1803,7 @@ class ShopScreen(
                 )
             }
             else -> {
+                megaVaultSkipRect.setEmpty()
                 megaVaultCtaRect.setEmpty()
             }
         }

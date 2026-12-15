@@ -73,6 +73,14 @@ enum class AdBreakPhase {
     AD_SHOWING
 }
 
+enum class PendingRewardSource {
+    NONE,
+    VIP_MODE,
+    SUPPLY_DROP,
+    MEGA_PACK_CLAIM,
+    MEGA_PACK_SKIP
+}
+
 enum class NodeType(
     val basePoints: Int,
     val coinReward: Int,
@@ -375,6 +383,8 @@ class LoopEngine(
         private set
     val adWatchNowRect = RectF()
     private var wasMutedBeforeScheduledAd: Boolean = false
+    private var pendingRewardSource: PendingRewardSource = PendingRewardSource.NONE
+    private var wasMutedBeforeRewardedAd: Boolean = false
 
     // VIP Elite Ability Suite states
     var empUsedThisRun: Boolean = false
@@ -1661,14 +1671,21 @@ class LoopEngine(
             return
         }
         if (!monetizationManager.isRewardedReady()) {
-            showToast("Rewarded ad loading, try again shortly")
+            monetizationManager.preloadRewarded()
+            showToast("Ad not ready — try again")
             return
         }
+        pendingRewardSource = PendingRewardSource.VIP_MODE
+        wasMutedBeforeRewardedAd = soundManager.isMuted()
+        soundManager.setMuted(true)
         monetizationHost.requestRewardedAction(
             actionType = RewardedActionType.VIP_TRIAL_AD,
             onGranted = {
-                val activated24h = monetizationManager.recordVipStampAdCompleted()
                 synchronized(lock) {
+                    soundManager.setMuted(wasMutedBeforeRewardedAd)
+                    if (pendingRewardSource != PendingRewardSource.VIP_MODE) return@synchronized
+                    pendingRewardSource = PendingRewardSource.NONE
+                    val activated24h = monetizationManager.recordVipStampAdCompleted()
                     rewardedAdShownThisRun = true
                     val count = monetizationManager.getVipAdStamps()
                     shopScreen.triggerVipStampProgressFX(count, activated24h)
@@ -1680,25 +1697,48 @@ class LoopEngine(
                         hapticManager.vibrateGraze()
                     }
                 }
+            },
+            onUnavailable = {
+                synchronized(lock) {
+                    soundManager.setMuted(wasMutedBeforeRewardedAd)
+                    if (pendingRewardSource == PendingRewardSource.VIP_MODE) {
+                        pendingRewardSource = PendingRewardSource.NONE
+                    }
+                }
             }
         )
     }
 
     fun requestSupplyDropFromArmory() {
         if (!monetizationManager.isRewardedReady()) {
-            showToast("Rewarded ad loading, try again shortly")
+            monetizationManager.preloadRewarded()
+            showToast("Ad not ready — try again")
             return
         }
+        pendingRewardSource = PendingRewardSource.SUPPLY_DROP
+        wasMutedBeforeRewardedAd = soundManager.isMuted()
+        soundManager.setMuted(true)
         monetizationHost.requestRewardedAction(
             actionType = RewardedActionType.FREE_COINS_150,
             onGranted = {
                 synchronized(lock) {
+                    soundManager.setMuted(wasMutedBeforeRewardedAd)
+                    if (pendingRewardSource != PendingRewardSource.SUPPLY_DROP) return@synchronized
+                    pendingRewardSource = PendingRewardSource.NONE
                     rewardedAdShownThisRun = true
                     creditPurchasedCoins(150)
                     shopScreen.triggerSupplyDropRewardFX(150)
                     soundManager.playFeverFanfare()
                     hapticManager.vibrateLoopClosure()
                     showToast("+150 Supply Drop Coins!")
+                }
+            },
+            onUnavailable = {
+                synchronized(lock) {
+                    soundManager.setMuted(wasMutedBeforeRewardedAd)
+                    if (pendingRewardSource == PendingRewardSource.SUPPLY_DROP) {
+                        pendingRewardSource = PendingRewardSource.NONE
+                    }
                 }
             }
         )
@@ -1711,13 +1751,20 @@ class LoopEngine(
             return
         }
         if (!monetizationManager.isRewardedReady()) {
-            showToast("Rewarded ad loading, try again shortly")
+            monetizationManager.preloadRewarded()
+            showToast("Ad not ready — try again")
             return
         }
+        pendingRewardSource = PendingRewardSource.MEGA_PACK_CLAIM
+        wasMutedBeforeRewardedAd = soundManager.isMuted()
+        soundManager.setMuted(true)
         monetizationHost.requestRewardedAction(
             actionType = RewardedActionType.FREE_COINS_150,
             onGranted = {
                 synchronized(lock) {
+                    soundManager.setMuted(wasMutedBeforeRewardedAd)
+                    if (pendingRewardSource != PendingRewardSource.MEGA_PACK_CLAIM) return@synchronized
+                    pendingRewardSource = PendingRewardSource.NONE
                     rewardedAdShownThisRun = true
                     megaVaultNextReadyAtMs = System.currentTimeMillis() + MEGA_VAULT_COOLDOWN_MS
                     prefs.edit().putLong(KEY_MEGA_VAULT_NEXT_AT_MS, megaVaultNextReadyAtMs).apply()
@@ -1726,6 +1773,55 @@ class LoopEngine(
                     soundManager.playFeverFanfare()
                     hapticManager.vibrateLoopClosure()
                     showToast("+400 Mega Vault Coins!")
+                }
+            },
+            onUnavailable = {
+                synchronized(lock) {
+                    soundManager.setMuted(wasMutedBeforeRewardedAd)
+                    if (pendingRewardSource == PendingRewardSource.MEGA_PACK_CLAIM) {
+                        pendingRewardSource = PendingRewardSource.NONE
+                    }
+                }
+            }
+        )
+    }
+
+    fun requestSkipMegaVaultCooldownFromArmory() {
+        val remMs = getMegaVaultCooldownRemainingMs()
+        if (remMs <= 0L) {
+            showToast("Mega Vault ready to claim!")
+            return
+        }
+        if (!monetizationManager.isRewardedReady()) {
+            monetizationManager.preloadRewarded()
+            showToast("Ad not ready — try again")
+            return
+        }
+        pendingRewardSource = PendingRewardSource.MEGA_PACK_SKIP
+        wasMutedBeforeRewardedAd = soundManager.isMuted()
+        soundManager.setMuted(true)
+        monetizationHost.requestRewardedAction(
+            actionType = RewardedActionType.MEGA_PACK_SKIP,
+            onGranted = {
+                synchronized(lock) {
+                    soundManager.setMuted(wasMutedBeforeRewardedAd)
+                    if (pendingRewardSource != PendingRewardSource.MEGA_PACK_SKIP) return@synchronized
+                    pendingRewardSource = PendingRewardSource.NONE
+                    rewardedAdShownThisRun = true
+                    megaVaultNextReadyAtMs = 0L
+                    prefs.edit().putLong(KEY_MEGA_VAULT_NEXT_AT_MS, 0L).apply()
+                    shopScreen.triggerMegaVaultSkipCooldownFX()
+                    soundManager.playPopChime(combo = 4, nodeCount = 2, isChainPulse = false)
+                    hapticManager.vibrateLoopClosure()
+                    showToast("Cooldown cleared! Mega Vault ready!")
+                }
+            },
+            onUnavailable = {
+                synchronized(lock) {
+                    soundManager.setMuted(wasMutedBeforeRewardedAd)
+                    if (pendingRewardSource == PendingRewardSource.MEGA_PACK_SKIP) {
+                        pendingRewardSource = PendingRewardSource.NONE
+                    }
                 }
             }
         )

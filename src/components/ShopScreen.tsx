@@ -334,12 +334,14 @@ interface ShopScreenProps {
   vipRemainingMs: number;
   megaVaultCooldownMs: number;
   initialTab?: ArmoryTab;
+  externalNotice?: string | null;
   onClose: () => void;
   onPurchaseUpgrade: (upgrade: ArmoryUpgradeDef) => boolean;
   onSelectSkin: (skin: SkinDef) => 'equipped' | 'unlocked' | 'insufficient';
   onWatchVipAd: () => { stamps: number; activated: boolean };
   onClaimSupplyDrop: () => number;
   onClaimMegaVault: () => number;
+  onSkipMegaVaultCooldown: () => void;
 }
 
 export const ShopScreen: React.FC<ShopScreenProps> = ({
@@ -352,12 +354,14 @@ export const ShopScreen: React.FC<ShopScreenProps> = ({
   vipRemainingMs,
   megaVaultCooldownMs,
   initialTab = 'UPGRADES',
+  externalNotice = null,
   onClose,
   onPurchaseUpgrade,
   onSelectSkin,
   onWatchVipAd,
   onClaimSupplyDrop,
   onClaimMegaVault,
+  onSkipMegaVaultCooldown,
 }) => {
   const rootRef = useRef<HTMLDivElement | null>(null);
   const fxCanvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -666,7 +670,7 @@ export const ShopScreen: React.FC<ShopScreenProps> = ({
 
   const handleMegaVaultClick = (e: React.MouseEvent<HTMLButtonElement>) => {
     if (megaVaultCooldownMs > 0) {
-      showBanner(`Mega Vault ready in ${formatCooldownMmSs(megaVaultCooldownMs)}`);
+      onSkipMegaVaultCooldown();
       return;
     }
     const gained = onClaimMegaVault();
@@ -1179,41 +1183,49 @@ export const ShopScreen: React.FC<ShopScreenProps> = ({
                 </div>
               </div>
 
-              <button
-                type="button"
-                onClick={handleMegaVaultClick}
-                className="w-full h-9 rounded-xl font-mono text-[10.5px] font-extrabold tracking-wider inline-flex items-center justify-center gap-1.5 transition-transform active:translate-y-0.5"
-                style={
-                  megaVaultCooldownMs > 0
-                    ? {
-                        backgroundColor: '#1C2538',
-                        border: '1px solid rgba(148,163,184,0.35)',
-                        borderBottom: '3px solid #0E1320',
-                        color: '#94A3B8',
-                      }
-                    : {
-                        background: 'linear-gradient(180deg, #6EE7B7 0%, #34D399 100%)',
-                        borderBottom: '3px solid #047857',
-                        color: '#090C14',
-                        boxShadow: '0 0 16px rgba(52, 211, 153, 0.38)',
-                      }
-                }
-              >
-                {megaVaultCooldownMs > 0 && <Lock className="w-3 h-3 shrink-0" />}
-                <span>
-                  {megaVaultCooldownMs > 0
-                    ? `VAULT COOLDOWN · ${formatCooldownMmSs(megaVaultCooldownMs)}`
-                    : 'CLAIM +400 COINS (WATCH AD)'}
-                </span>
-              </button>
+              {megaVaultCooldownMs > 0 ? (
+                <div className="flex items-center gap-2">
+                  <div className="h-9 px-3 rounded-xl border border-slate-400/35 bg-[#1C2538] border-b-[3px] border-b-[#0E1320] text-slate-300 font-mono text-[10.5px] font-extrabold inline-flex items-center justify-center gap-1.5 shrink-0 tabular-nums">
+                    <Lock className="w-3 h-3 shrink-0" />
+                    <span>{formatCooldownMmSs(megaVaultCooldownMs)}</span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={handleMegaVaultClick}
+                    className="flex-1 h-9 rounded-xl font-mono text-[10.5px] font-extrabold tracking-wide inline-flex items-center justify-center gap-1.5 transition-transform active:translate-y-0.5"
+                    style={{
+                      background: 'linear-gradient(180deg, #FFE07D 0%, #FFB800 100%)',
+                      borderBottom: '3px solid #996A00',
+                      color: '#090C14',
+                      boxShadow: '0 0 16px rgba(255, 184, 0, 0.36)',
+                    }}
+                  >
+                    <span>Skip Wait (Watch Ad)</span>
+                  </button>
+                </div>
+              ) : (
+                <button
+                  type="button"
+                  onClick={handleMegaVaultClick}
+                  className="w-full h-9 rounded-xl font-mono text-[10.5px] font-extrabold tracking-wider inline-flex items-center justify-center gap-1.5 transition-transform active:translate-y-0.5"
+                  style={{
+                    background: 'linear-gradient(180deg, #6EE7B7 0%, #34D399 100%)',
+                    borderBottom: '3px solid #047857',
+                    color: '#090C14',
+                    boxShadow: '0 0 16px rgba(52, 211, 153, 0.38)',
+                  }}
+                >
+                  <span>CLAIM +400 COINS (WATCH AD)</span>
+                </button>
+              )}
             </div>
           </div>
         )}
       </div>
 
-      {statusBanner && (
+      {(externalNotice || statusBanner) && (
         <div className="pointer-events-none absolute inset-x-4 bottom-4 z-40 rounded-xl border border-[#00F0FF]/70 bg-[#0D1322]/95 px-3 py-2 text-center font-mono text-[11px] font-semibold text-white shadow-lg">
-          {statusBanner}
+          {externalNotice || statusBanner}
         </div>
       )}
     </div>

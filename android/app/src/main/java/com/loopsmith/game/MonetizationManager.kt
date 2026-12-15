@@ -38,7 +38,8 @@ enum class RewardedActionType {
     DOUBLE_COINS,
     MYTHIC_UPGRADE,
     FREE_COINS_150,
-    VIP_TRIAL_AD
+    VIP_TRIAL_AD,
+    MEGA_PACK_SKIP
 }
 
 enum class BillingStoreStatus {
@@ -103,6 +104,9 @@ class MonetizationManager(
 
     @Volatile
     private var adsInitialized = false
+
+    @Volatile
+    private var pendingRewardSource: RewardedActionType? = null
 
     fun initialize() {
         // Ensure VIP defaults to inactive (0/5 stamps) unless earned via the 5-ad 24-Hour VIP Pass
@@ -327,7 +331,8 @@ class MonetizationManager(
         RewardedActionType.FREE_COINS_150,
         RewardedActionType.VIP_TRIAL_AD,
         RewardedActionType.DOUBLE_COINS,
-        RewardedActionType.MYTHIC_UPGRADE -> isRewardedReady()
+        RewardedActionType.MYTHIC_UPGRADE,
+        RewardedActionType.MEGA_PACK_SKIP -> isRewardedReady()
     }
 
     fun isRewardedAdReady(
@@ -337,7 +342,8 @@ class MonetizationManager(
         RewardedActionType.FREE_COINS_150,
         RewardedActionType.VIP_TRIAL_AD,
         RewardedActionType.DOUBLE_COINS,
-        RewardedActionType.MYTHIC_UPGRADE -> supplyDropRewardedAd != null
+        RewardedActionType.MYTHIC_UPGRADE,
+        RewardedActionType.MEGA_PACK_SKIP -> supplyDropRewardedAd != null
     }
 
     fun getFormattedPrice(productId: String, fallback: String): String {
@@ -400,18 +406,22 @@ class MonetizationManager(
         onUnavailable: (String) -> Unit
     ) {
         if (!isOnline()) {
-            onUnavailable("Offline: internet required for rewarded ad")
+            pendingRewardSource = null
+            onUnavailable("Ad not ready — try again")
             return
         }
 
         val isReviveSlot = actionType == RewardedActionType.REVIVE
         val ad = if (isReviveSlot) reviveRewardedAd else supplyDropRewardedAd
         if (ad == null) {
+            pendingRewardSource = null
             if (isReviveSlot) preloadReviveRewardedAdIfNeeded() else preloadSupplyDropRewardedAdIfNeeded()
-            onUnavailable("Rewarded ad loading, try again shortly")
+            onUnavailable("Ad not ready — try again")
             return
         }
 
+        val expectedSource = actionType
+        pendingRewardSource = expectedSource
         var rewardEarned = false
         ad.fullScreenContentCallback = object : FullScreenContentCallback() {
             override fun onAdShowedFullScreenContent() {
@@ -427,11 +437,13 @@ class MonetizationManager(
                     supplyDropRewardedAd = null
                     preloadSupplyDropRewardedAdIfNeeded()
                 }
+                val sourceMatched = pendingRewardSource == expectedSource
+                pendingRewardSource = null
                 mainHandler.post {
-                    if (rewardEarned) {
+                    if (rewardEarned && sourceMatched) {
                         onGranted()
                     } else {
-                        onUnavailable("Ad closed before reward completed")
+                        onUnavailable("Ad not ready — try again")
                     }
                     onStateChanged()
                 }
@@ -445,15 +457,18 @@ class MonetizationManager(
                     supplyDropRewardedAd = null
                     preloadSupplyDropRewardedAdIfNeeded()
                 }
+                pendingRewardSource = null
                 mainHandler.post {
-                    onUnavailable("Unable to display ad right now")
+                    onUnavailable("Ad not ready — try again")
                     onStateChanged()
                 }
             }
         }
 
         ad.show(activity) { _ ->
-            rewardEarned = true
+            if (pendingRewardSource == expectedSource) {
+                rewardEarned = true
+            }
         }
     }
 

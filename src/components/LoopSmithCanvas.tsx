@@ -35,6 +35,7 @@ type NodeType = 'CYAN' | 'GOLD' | 'MAGENTA_PULSE' | 'RED_HAZARD';
 type TempoWave = 'ESCALATING_HAZARDS' | 'GOLD_RUSH';
 type EngineState = 'TITLE' | 'HOME' | 'PLAYING' | 'PAUSED' | 'REVIVE_PROMPT' | 'GAME_OVER';
 type AdBreakPhase = 'NONE' | 'WARNING_PILL' | 'PRE_AD_COUNTDOWN' | 'AD_SHOWING';
+type PendingRewardSource = 'NONE' | 'VIP_MODE' | 'SUPPLY_DROP' | 'MEGA_PACK_CLAIM' | 'MEGA_PACK_SKIP';
 
 interface GameNode {
   id: number;
@@ -422,6 +423,12 @@ export const LoopSmithCanvas: React.FC = () => {
   const [megaVaultCooldownMs, setMegaVaultCooldownMs] = useState<number>(() =>
     readMegaVaultCooldownMs()
   );
+  const pendingRewardSourceRef = useRef<PendingRewardSource>('NONE');
+  const [rewardedAdModal, setRewardedAdModal] = useState<{
+    open: boolean;
+    source: PendingRewardSource;
+  }>({ open: false, source: 'NONE' });
+  const [armoryNotice, setArmoryNotice] = useState<string | null>(null);
 
   const [homeEntered, setHomeEntered] = useState(false);
 
@@ -543,9 +550,12 @@ export const LoopSmithCanvas: React.FC = () => {
   }, []);
 
   useEffect(() => {
-    const adMuted = hud.adBreakPhase === 'PRE_AD_COUNTDOWN' || hud.adBreakPhase === 'AD_SHOWING';
+    const adMuted =
+      hud.adBreakPhase === 'PRE_AD_COUNTDOWN' ||
+      hud.adBreakPhase === 'AD_SHOWING' ||
+      rewardedAdModal.open;
     webSoundEngine.enabled = !muted && !adMuted;
-  }, [muted, hud.adBreakPhase]);
+  }, [muted, hud.adBreakPhase, rewardedAdModal.open]);
 
   useEffect(() => {
     simRef.current.shopOpen = shopOpen;
@@ -2289,8 +2299,20 @@ export const LoopSmithCanvas: React.FC = () => {
     return () => window.clearInterval(id);
   }, [vipState.isVip, megaVaultCooldownMs, shopOpen]);
 
+  const showArmoryNotice = useCallback((msg: string) => {
+    setArmoryNotice(msg);
+    window.setTimeout(() => {
+      setArmoryNotice((cur) => (cur === msg ? null : cur));
+    }, 2200);
+  }, []);
+
   const handleWatchVipAd = (): { stamps: number; activated: boolean } => {
+    pendingRewardSourceRef.current = 'VIP_MODE';
     const cur = readNormalizedVipState();
+    if (pendingRewardSourceRef.current !== 'VIP_MODE') {
+      return { stamps: cur.stamps, activated: cur.isVip };
+    }
+    pendingRewardSourceRef.current = 'NONE';
     if (cur.isVip) {
       return { stamps: VIP_REQUIRED_ADS, activated: true };
     }
@@ -2323,6 +2345,9 @@ export const LoopSmithCanvas: React.FC = () => {
   };
 
   const handleClaimSupplyDrop = (): number => {
+    pendingRewardSourceRef.current = 'SUPPLY_DROP';
+    if (pendingRewardSourceRef.current !== 'SUPPLY_DROP') return 0;
+    pendingRewardSourceRef.current = 'NONE';
     const s = simRef.current;
     s.totalCoins += 150;
     localStorage.setItem(KEY_COINS, String(s.totalCoins));
@@ -2336,6 +2361,9 @@ export const LoopSmithCanvas: React.FC = () => {
       setMegaVaultCooldownMs(rem);
       return 0;
     }
+    pendingRewardSourceRef.current = 'MEGA_PACK_CLAIM';
+    if (pendingRewardSourceRef.current !== 'MEGA_PACK_CLAIM') return 0;
+    pendingRewardSourceRef.current = 'NONE';
     const s = simRef.current;
     s.totalCoins += 400;
     localStorage.setItem(KEY_COINS, String(s.totalCoins));
@@ -2343,6 +2371,39 @@ export const LoopSmithCanvas: React.FC = () => {
     setMegaVaultCooldownMs(MEGA_VAULT_COOLDOWN_MS);
     syncHud();
     return 400;
+  };
+
+  const handleRequestSkipMegaVaultCooldown = () => {
+    const rem = readMegaVaultCooldownMs();
+    if (rem <= 0) {
+      setMegaVaultCooldownMs(0);
+      return;
+    }
+    pendingRewardSourceRef.current = 'MEGA_PACK_SKIP';
+    webSoundEngine.enabled = false;
+    setRewardedAdModal({ open: true, source: 'MEGA_PACK_SKIP' });
+  };
+
+  const handleCompleteRewardedModal = () => {
+    const source = pendingRewardSourceRef.current;
+    pendingRewardSourceRef.current = 'NONE';
+    setRewardedAdModal({ open: false, source: 'NONE' });
+    webSoundEngine.enabled = !muted;
+
+    if (source === 'MEGA_PACK_SKIP') {
+      localStorage.setItem(KEY_MEGA_VAULT_NEXT_AT, '0');
+      setMegaVaultCooldownMs(0);
+      webSoundEngine.playFeverFanfare();
+      showArmoryNotice('Cooldown cleared! Mega Vault ready!');
+    }
+  };
+
+  const handleCancelRewardedModal = () => {
+    pendingRewardSourceRef.current = 'NONE';
+    setRewardedAdModal({ open: false, source: 'NONE' });
+    webSoundEngine.enabled = !muted;
+    setMegaVaultCooldownMs(readMegaVaultCooldownMs());
+    showArmoryNotice('Ad not ready — try again');
   };
 
   const openArmory = (tab: ArmoryTab = 'UPGRADES') => {
@@ -3278,13 +3339,50 @@ export const LoopSmithCanvas: React.FC = () => {
               vipRemainingMs={vipState.remainingMs}
               megaVaultCooldownMs={megaVaultCooldownMs}
               initialTab={shopInitialTab}
+              externalNotice={armoryNotice}
               onClose={() => setShopOpen(false)}
               onPurchaseUpgrade={handlePurchaseUpgrade}
               onSelectSkin={handleSelectSkin}
               onWatchVipAd={handleWatchVipAd}
               onClaimSupplyDrop={handleClaimSupplyDrop}
               onClaimMegaVault={handleClaimMegaVault}
+              onSkipMegaVaultCooldown={handleRequestSkipMegaVaultCooldown}
             />
+          )}
+
+          {/* ISOLATED REWARDED VIDEO FLOW MODAL (e.g. MEGA_PACK_SKIP) */}
+          {rewardedAdModal.open && (
+            <div className="absolute inset-0 z-50 flex items-center justify-center bg-[#090C14]/92 backdrop-blur-sm p-5 text-center">
+              <div className="w-full max-w-[310px] rounded-2xl border border-[#FFB800]/80 bg-gradient-to-b from-[#0D1322] to-[#141D33] p-5 shadow-[0_0_32px_rgba(255,184,0,0.24)]">
+                <div className="font-mono text-[9.5px] font-bold tracking-widest text-[#FFB800]">
+                  REWARDED VIDEO AD
+                </div>
+                <div className="mt-2 font-display text-base font-extrabold text-white">
+                  {rewardedAdModal.source === 'MEGA_PACK_SKIP'
+                    ? 'Skip Mega Vault Cooldown'
+                    : 'Claim Rewarded Drop'}
+                </div>
+                <div className="mt-1.5 font-mono text-[10px] text-slate-300 leading-relaxed">
+                  Audio paused cleanly. Completing the ad fires Rewarded for {rewardedAdModal.source} only without triggering VIP Mode.
+                </div>
+                <div className="mt-4 flex flex-col gap-2">
+                  <button
+                    type="button"
+                    onClick={handleCompleteRewardedModal}
+                    className="w-full h-10 rounded-full bg-gradient-to-b from-[#FFE07D] to-[#FFB800] font-display text-xs font-extrabold text-[#090C14] transition-transform active:scale-95"
+                  >
+                    COMPLETE AD (CLEAR COOLDOWN)
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleCancelRewardedModal}
+                    className="w-full h-9 rounded-full border border-slate-500/50 bg-[#172036] font-mono text-[10.5px] font-bold text-slate-300 hover:text-white transition-colors"
+                  >
+                    CLOSE EARLY / SIMULATE UNAVAILABLE
+                  </button>
+                </div>
+              </div>
+            </div>
           )}
         </div>
       </div>
