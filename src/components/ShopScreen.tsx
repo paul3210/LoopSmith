@@ -338,9 +338,12 @@ interface ShopScreenProps {
   onClose: () => void;
   onPurchaseUpgrade: (upgrade: ArmoryUpgradeDef) => boolean;
   onSelectSkin: (skin: SkinDef) => 'equipped' | 'unlocked' | 'insufficient';
-  onWatchVipAd: () => { stamps: number; activated: boolean };
-  onClaimSupplyDrop: () => number;
-  onClaimMegaVault: () => number;
+  onWatchVipAd: () =>
+    | Promise<{ stamps: number; activated: boolean } | null>
+    | { stamps: number; activated: boolean }
+    | null;
+  onClaimSupplyDrop: () => Promise<number> | number;
+  onClaimMegaVault: () => Promise<number> | number;
   onSkipMegaVaultCooldown: () => void;
 }
 
@@ -544,19 +547,25 @@ export const ShopScreen: React.FC<ShopScreenProps> = ({
     };
   }, []);
 
-  const spawnBurstFromEvent = (
-    e: React.MouseEvent<HTMLElement>,
+  const getEventBurstCenter = (e: React.MouseEvent<HTMLElement>): { cx: number; cy: number } | null => {
+    const root = rootRef.current;
+    if (!root) return null;
+    const rootRect = root.getBoundingClientRect();
+    const btnRect = e.currentTarget.getBoundingClientRect();
+    return {
+      cx: btnRect.left - rootRect.left + btnRect.width * 0.5,
+      cy: btnRect.top - rootRect.top + btnRect.height * 0.5,
+    };
+  };
+
+  const spawnBurstAt = (
+    center: { cx: number; cy: number } | null,
     primary: string,
     secondary: string,
     popupText?: string
   ) => {
-    const root = rootRef.current;
-    if (!root) return;
-    const rootRect = root.getBoundingClientRect();
-    const btnRect = e.currentTarget.getBoundingClientRect();
-    const cx = btnRect.left - rootRect.left + btnRect.width * 0.5;
-    const cy = btnRect.top - rootRect.top + btnRect.height * 0.5;
-
+    if (!center) return;
+    const { cx, cy } = center;
     for (let i = 0; i < 20; i++) {
       const angle = Math.random() * Math.PI * 2;
       const speed = 75 + Math.random() * 170;
@@ -583,6 +592,15 @@ export const ShopScreen: React.FC<ShopScreenProps> = ({
         maxLife: 0.9,
       });
     }
+  };
+
+  const spawnBurstFromEvent = (
+    e: React.MouseEvent<HTMLElement>,
+    primary: string,
+    secondary: string,
+    popupText?: string
+  ) => {
+    spawnBurstAt(getEventBurstCenter(e), primary, secondary, popupText);
   };
 
   const triggerTabSwitch = (tab: ArmoryTab, idx: number) => {
@@ -639,19 +657,22 @@ export const ShopScreen: React.FC<ShopScreenProps> = ({
     }
   };
 
-  const handleVipClick = (e: React.MouseEvent<HTMLButtonElement>) => {
+  const handleVipClick = async (e: React.MouseEvent<HTMLButtonElement>) => {
     if (isVip) {
       showBanner(`VIP Active • ${formatVipRemainingLabel(vipRemainingMs)}`);
       return;
     }
-    const { stamps, activated } = onWatchVipAd();
+    const center = getEventBurstCenter(e);
+    const result = await onWatchVipAd();
+    if (!result) return;
+    const { stamps, activated } = result;
     if (activated) {
       showBanner('24-Hour VIP Pass Unlocked!');
-      spawnBurstFromEvent(e, '#FFB800', '#34D399', '24H VIP ACTIVE!');
+      spawnBurstAt(center, '#FFB800', '#34D399', '24H VIP ACTIVE!');
       webSoundEngine.playFeverFanfare();
     } else {
       showBanner(`VIP Progress: ${stamps}/5 Ads`);
-      spawnBurstFromEvent(e, '#FFB800', '#00F0FF', `STAMP ${stamps}/5`);
+      spawnBurstAt(center, '#FFB800', '#00F0FF', `STAMP ${stamps}/5`);
       webSoundEngine.playPopChime(stamps + 2, 2, false);
     }
     if (typeof navigator !== 'undefined' && 'vibrate' in navigator) {
@@ -659,23 +680,26 @@ export const ShopScreen: React.FC<ShopScreenProps> = ({
     }
   };
 
-  const handleSupplyClick = (e: React.MouseEvent<HTMLButtonElement>) => {
-    const gained = onClaimSupplyDrop();
-    spawnBurstFromEvent(e, '#FFB800', '#00F0FF', `+${gained} COINS`);
+  const handleSupplyClick = async (e: React.MouseEvent<HTMLButtonElement>) => {
+    const center = getEventBurstCenter(e);
+    const gained = await onClaimSupplyDrop();
+    if (gained <= 0) return;
+    spawnBurstAt(center, '#FFB800', '#00F0FF', `+${gained} COINS`);
     webSoundEngine.playFeverFanfare();
     if (typeof navigator !== 'undefined' && 'vibrate' in navigator) {
       navigator.vibrate(28);
     }
   };
 
-  const handleMegaVaultClick = (e: React.MouseEvent<HTMLButtonElement>) => {
+  const handleMegaVaultClick = async (e: React.MouseEvent<HTMLButtonElement>) => {
     if (megaVaultCooldownMs > 0) {
       onSkipMegaVaultCooldown();
       return;
     }
-    const gained = onClaimMegaVault();
+    const center = getEventBurstCenter(e);
+    const gained = await onClaimMegaVault();
     if (gained > 0) {
-      spawnBurstFromEvent(e, '#34D399', '#FFB800', `+${gained} VAULT!`);
+      spawnBurstAt(center, '#34D399', '#FFB800', `+${gained} VAULT!`);
       webSoundEngine.playFeverFanfare();
       if (typeof navigator !== 'undefined' && 'vibrate' in navigator) {
         navigator.vibrate(32);

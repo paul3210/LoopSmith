@@ -20,6 +20,13 @@ import {
 } from '../utils/geometryMath';
 import { webSoundEngine } from '../utils/webSoundEngine';
 import {
+  isNativePlatform,
+  initializeAndPreloadNativeAds,
+  preloadNativeInterstitial,
+  showNativeInterstitial,
+  showNativeRewarded,
+} from '../utils/admobService';
+import {
   ShopScreen,
   ArmoryTab,
   ArmoryUpgradeId,
@@ -35,7 +42,17 @@ type NodeType = 'CYAN' | 'GOLD' | 'MAGENTA_PULSE' | 'RED_HAZARD';
 type TempoWave = 'ESCALATING_HAZARDS' | 'GOLD_RUSH';
 type EngineState = 'TITLE' | 'HOME' | 'PLAYING' | 'PAUSED' | 'REVIVE_PROMPT' | 'GAME_OVER';
 type AdBreakPhase = 'NONE' | 'WARNING_PILL' | 'PRE_AD_COUNTDOWN' | 'AD_SHOWING';
-type PendingRewardSource = 'NONE' | 'VIP_MODE' | 'SUPPLY_DROP' | 'MEGA_PACK_CLAIM' | 'MEGA_PACK_SKIP';
+type PendingRewardSource =
+  | 'NONE'
+  | 'VIP_MODE'
+  | 'SUPPLY_DROP'
+  | 'MEGA_PACK_CLAIM'
+  | 'MEGA_PACK_SKIP'
+  | 'REVIVE'
+  | 'DAILY_STREAK_DOUBLE'
+  | 'DAILY_STREAK_RESTORE'
+  | 'MISSION_DOUBLE'
+  | 'MISSION_REROLL';
 
 interface GameNode {
   id: number;
@@ -423,12 +440,18 @@ export const LoopSmithCanvas: React.FC = () => {
   const [megaVaultCooldownMs, setMegaVaultCooldownMs] = useState<number>(() =>
     readMegaVaultCooldownMs()
   );
+  const isNative = isNativePlatform();
+  const mutedRef = useRef(muted);
   const pendingRewardSourceRef = useRef<PendingRewardSource>('NONE');
+  const nativeAdActiveRef = useRef(false);
+  const interstitialLaunchRef = useRef(false);
+  const [nativeAdActive, setNativeAdActive] = useState(false);
   const [rewardedAdModal, setRewardedAdModal] = useState<{
     open: boolean;
     source: PendingRewardSource;
   }>({ open: false, source: 'NONE' });
   const [armoryNotice, setArmoryNotice] = useState<string | null>(null);
+  const [hudNotice, setHudNotice] = useState<string | null>(null);
 
   const [homeEntered, setHomeEntered] = useState(false);
 
@@ -503,7 +526,7 @@ export const LoopSmithCanvas: React.FC = () => {
     adBreakPhase: 'NONE' as AdBreakPhase,
     adWarningRemaining: 0,
     adPreCountdown: 0,
-    interstitialPreloaded: true,
+    interstitialPreloaded: !isNativePlatform(),
     nodeTimer: 0.25,
     hazardTimer: 0.85,
     isDrawing: false,
@@ -550,12 +573,70 @@ export const LoopSmithCanvas: React.FC = () => {
   }, []);
 
   useEffect(() => {
+    mutedRef.current = muted;
+  }, [muted]);
+
+  useEffect(() => {
     const adMuted =
       hud.adBreakPhase === 'PRE_AD_COUNTDOWN' ||
       hud.adBreakPhase === 'AD_SHOWING' ||
-      rewardedAdModal.open;
+      rewardedAdModal.open ||
+      nativeAdActive;
     webSoundEngine.enabled = !muted && !adMuted;
-  }, [muted, hud.adBreakPhase, rewardedAdModal.open]);
+  }, [muted, hud.adBreakPhase, rewardedAdModal.open, nativeAdActive]);
+
+  useEffect(() => {
+    if (!isNativePlatform()) return;
+    let cancelled = false;
+    const syncNativeAds = () => {
+      void initializeAndPreloadNativeAds().then(({ interstitialReady }) => {
+        if (!cancelled) {
+          simRef.current.interstitialPreloaded = interstitialReady;
+        }
+      });
+    };
+    syncNativeAds();
+    window.addEventListener('online', syncNativeAds);
+    return () => {
+      cancelled = true;
+      window.removeEventListener('online', syncNativeAds);
+    };
+  }, []);
+
+  const showHudNotice = useCallback((msg: string) => {
+    setHudNotice(msg);
+    window.setTimeout(() => {
+      setHudNotice((cur) => (cur === msg ? null : cur));
+    }, 2200);
+  }, []);
+
+  const requestNativeRewardedAd = useCallback(
+    async (
+      source: Exclude<PendingRewardSource, 'NONE'>,
+      onUnavailable?: () => void
+    ): Promise<boolean> => {
+      if (pendingRewardSourceRef.current !== 'NONE') return false;
+      pendingRewardSourceRef.current = source;
+      nativeAdActiveRef.current = true;
+      setNativeAdActive(true);
+      webSoundEngine.enabled = false;
+      try {
+        const { rewarded } = await showNativeRewarded();
+        const matched = pendingRewardSourceRef.current === source;
+        if (rewarded && matched) {
+          return true;
+        }
+        onUnavailable?.();
+        return false;
+      } finally {
+        pendingRewardSourceRef.current = 'NONE';
+        nativeAdActiveRef.current = false;
+        setNativeAdActive(false);
+        webSoundEngine.enabled = !mutedRef.current;
+      }
+    },
+    []
+  );
 
   useEffect(() => {
     simRef.current.shopOpen = shopOpen;
@@ -1048,9 +1129,15 @@ export const LoopSmithCanvas: React.FC = () => {
     [finalizeGameOver, syncHud]
   );
 
-  const handleAcceptRevive = useCallback(() => {
+  const handleAcceptRevive = useCallback(async () => {
     const s = simRef.current;
     if (s.state !== 'REVIVE_PROMPT' || s.reviveUsedThisRun) return;
+    if (isNativePlatform()) {
+      const granted = await requestNativeRewardedAd('REVIVE', () =>
+        showHudNotice('Ad not ready — try again')
+      );
+      if (!granted || s.state !== 'REVIVE_PROMPT' || s.reviveUsedThisRun) return;
+    }
     s.reviveUsedThisRun = true;
     s.state = 'PLAYING';
     s.reviveInvuln = 3.0;
@@ -1093,7 +1180,7 @@ export const LoopSmithCanvas: React.FC = () => {
     });
     webSoundEngine.playFeverFanfare();
     syncHud();
-  }, [syncHud]);
+  }, [requestNativeRewardedAd, showHudNotice, syncHud]);
 
   const handleDeclineRevive = useCallback(() => {
     const s = simRef.current;
@@ -1421,9 +1508,11 @@ export const LoopSmithCanvas: React.FC = () => {
         } else if (s.state === 'HOME') {
           stepNodes(s, dt, 0.65, false, true);
         } else if (s.state === 'REVIVE_PROMPT') {
-          s.reviveCountdown -= dt;
-          if (s.reviveCountdown <= 0) {
-            finalizeGameOver(s, s.pendingBreachReason);
+          if (!nativeAdActiveRef.current) {
+            s.reviveCountdown -= dt;
+            if (s.reviveCountdown <= 0) {
+              finalizeGameOver(s, s.pendingBreachReason);
+            }
           }
         } else if (s.state === 'PLAYING') {
           if (s.adBreakPhase === 'PRE_AD_COUNTDOWN') {
@@ -2306,13 +2395,25 @@ export const LoopSmithCanvas: React.FC = () => {
     }, 2200);
   }, []);
 
-  const handleWatchVipAd = (): { stamps: number; activated: boolean } => {
-    pendingRewardSourceRef.current = 'VIP_MODE';
-    const cur = readNormalizedVipState();
-    if (pendingRewardSourceRef.current !== 'VIP_MODE') {
-      return { stamps: cur.stamps, activated: cur.isVip };
+  const handleWatchVipAd = async (): Promise<{ stamps: number; activated: boolean } | null> => {
+    const initial = readNormalizedVipState();
+    if (initial.isVip) {
+      return { stamps: VIP_REQUIRED_ADS, activated: true };
     }
-    pendingRewardSourceRef.current = 'NONE';
+    if (isNativePlatform()) {
+      const granted = await requestNativeRewardedAd('VIP_MODE', () =>
+        showArmoryNotice('Ad not ready — try again')
+      );
+      if (!granted) return null;
+    } else {
+      if (pendingRewardSourceRef.current !== 'NONE') return null;
+      pendingRewardSourceRef.current = 'VIP_MODE';
+      if (pendingRewardSourceRef.current !== 'VIP_MODE') {
+        return { stamps: initial.stamps, activated: initial.isVip };
+      }
+      pendingRewardSourceRef.current = 'NONE';
+    }
+    const cur = readNormalizedVipState();
     if (cur.isVip) {
       return { stamps: VIP_REQUIRED_ADS, activated: true };
     }
@@ -2344,10 +2445,18 @@ export const LoopSmithCanvas: React.FC = () => {
     return { stamps: nextCount, activated: false };
   };
 
-  const handleClaimSupplyDrop = (): number => {
-    pendingRewardSourceRef.current = 'SUPPLY_DROP';
-    if (pendingRewardSourceRef.current !== 'SUPPLY_DROP') return 0;
-    pendingRewardSourceRef.current = 'NONE';
+  const handleClaimSupplyDrop = async (): Promise<number> => {
+    if (isNativePlatform()) {
+      const granted = await requestNativeRewardedAd('SUPPLY_DROP', () =>
+        showArmoryNotice('Ad not ready — try again')
+      );
+      if (!granted) return 0;
+    } else {
+      if (pendingRewardSourceRef.current !== 'NONE') return 0;
+      pendingRewardSourceRef.current = 'SUPPLY_DROP';
+      if (pendingRewardSourceRef.current !== 'SUPPLY_DROP') return 0;
+      pendingRewardSourceRef.current = 'NONE';
+    }
     const s = simRef.current;
     s.totalCoins += 150;
     localStorage.setItem(KEY_COINS, String(s.totalCoins));
@@ -2355,15 +2464,28 @@ export const LoopSmithCanvas: React.FC = () => {
     return 150;
   };
 
-  const handleClaimMegaVault = (): number => {
+  const handleClaimMegaVault = async (): Promise<number> => {
     const rem = readMegaVaultCooldownMs();
     if (rem > 0) {
       setMegaVaultCooldownMs(rem);
       return 0;
     }
-    pendingRewardSourceRef.current = 'MEGA_PACK_CLAIM';
-    if (pendingRewardSourceRef.current !== 'MEGA_PACK_CLAIM') return 0;
-    pendingRewardSourceRef.current = 'NONE';
+    if (isNativePlatform()) {
+      const granted = await requestNativeRewardedAd('MEGA_PACK_CLAIM', () =>
+        showArmoryNotice('Ad not ready — try again')
+      );
+      if (!granted) return 0;
+      const postRem = readMegaVaultCooldownMs();
+      if (postRem > 0) {
+        setMegaVaultCooldownMs(postRem);
+        return 0;
+      }
+    } else {
+      if (pendingRewardSourceRef.current !== 'NONE') return 0;
+      pendingRewardSourceRef.current = 'MEGA_PACK_CLAIM';
+      if (pendingRewardSourceRef.current !== 'MEGA_PACK_CLAIM') return 0;
+      pendingRewardSourceRef.current = 'NONE';
+    }
     const s = simRef.current;
     s.totalCoins += 400;
     localStorage.setItem(KEY_COINS, String(s.totalCoins));
@@ -2373,12 +2495,26 @@ export const LoopSmithCanvas: React.FC = () => {
     return 400;
   };
 
-  const handleRequestSkipMegaVaultCooldown = () => {
+  const handleRequestSkipMegaVaultCooldown = async () => {
     const rem = readMegaVaultCooldownMs();
     if (rem <= 0) {
       setMegaVaultCooldownMs(0);
       return;
     }
+    if (isNativePlatform()) {
+      const granted = await requestNativeRewardedAd('MEGA_PACK_SKIP', () => {
+        setMegaVaultCooldownMs(readMegaVaultCooldownMs());
+        showArmoryNotice('Ad not ready — try again');
+      });
+      if (granted) {
+        localStorage.setItem(KEY_MEGA_VAULT_NEXT_AT, '0');
+        setMegaVaultCooldownMs(0);
+        webSoundEngine.playFeverFanfare();
+        showArmoryNotice('Cooldown cleared! Mega Vault ready!');
+      }
+      return;
+    }
+    if (pendingRewardSourceRef.current !== 'NONE') return;
     pendingRewardSourceRef.current = 'MEGA_PACK_SKIP';
     webSoundEngine.enabled = false;
     setRewardedAdModal({ open: true, source: 'MEGA_PACK_SKIP' });
@@ -2388,7 +2524,7 @@ export const LoopSmithCanvas: React.FC = () => {
     const source = pendingRewardSourceRef.current;
     pendingRewardSourceRef.current = 'NONE';
     setRewardedAdModal({ open: false, source: 'NONE' });
-    webSoundEngine.enabled = !muted;
+    webSoundEngine.enabled = !mutedRef.current;
 
     if (source === 'MEGA_PACK_SKIP') {
       localStorage.setItem(KEY_MEGA_VAULT_NEXT_AT, '0');
@@ -2401,7 +2537,7 @@ export const LoopSmithCanvas: React.FC = () => {
   const handleCancelRewardedModal = () => {
     pendingRewardSourceRef.current = 'NONE';
     setRewardedAdModal({ open: false, source: 'NONE' });
-    webSoundEngine.enabled = !muted;
+    webSoundEngine.enabled = !mutedRef.current;
     setMegaVaultCooldownMs(readMegaVaultCooldownMs());
     showArmoryNotice('Ad not ready — try again');
   };
@@ -2414,11 +2550,19 @@ export const LoopSmithCanvas: React.FC = () => {
 
   const streakSnap = getDailyStreakSnapshotFromStore(streakStore);
 
-  const handleClaimDailyStreak = (doubledByAd: boolean, restoreViaAd = false) => {
+  const handleClaimDailyStreak = async (doubledByAd: boolean, restoreViaAd = false) => {
+    if (pendingRewardSourceRef.current !== 'NONE') return;
     const snap = getDailyStreakSnapshotFromStore(streakStore);
     if (!snap.isClaimableToday) {
       setDailyStreakModalOpen(false);
       return;
+    }
+    if ((doubledByAd || restoreViaAd) && isNativePlatform()) {
+      const source = restoreViaAd ? 'DAILY_STREAK_RESTORE' : 'DAILY_STREAK_DOUBLE';
+      const granted = await requestNativeRewardedAd(source, () =>
+        showHudNotice('Ad not ready — try again')
+      );
+      if (!granted) return;
     }
     const nextDay = restoreViaAd ? ((Math.max(1, snap.brokenFromDay)) % 7) + 1 : snap.activeCycleDay;
     const base = DAILY_STREAK_COINS[nextDay - 1];
@@ -2443,7 +2587,16 @@ export const LoopSmithCanvas: React.FC = () => {
     setDailyStreakModalOpen(false);
   };
 
-  const handleRerollMission = (slotIndex: number) => {
+  const handleRerollMission = async (slotIndex: number) => {
+    if (pendingRewardSourceRef.current !== 'NONE') return;
+    const currentTarget = missions[slotIndex];
+    if (!currentTarget || currentTarget.completed) return;
+    if (isNativePlatform()) {
+      const granted = await requestNativeRewardedAd('MISSION_REROLL', () =>
+        showHudNotice('Ad not ready — try again')
+      );
+      if (!granted) return;
+    }
     setMissions((prev) => {
       const target = prev[slotIndex];
       if (!target || target.completed) return prev;
@@ -2459,9 +2612,16 @@ export const LoopSmithCanvas: React.FC = () => {
     webSoundEngine.playPopChime(3, 2, false);
   };
 
-  const handleClaimMission = (slotIndex: number, doubledByAd: boolean) => {
+  const handleClaimMission = async (slotIndex: number, doubledByAd: boolean) => {
+    if (pendingRewardSourceRef.current !== 'NONE') return;
     const slot = missions[slotIndex];
     if (!slot || !slot.completed) return;
+    if (doubledByAd && isNativePlatform()) {
+      const granted = await requestNativeRewardedAd('MISSION_DOUBLE', () =>
+        showHudNotice('Ad not ready — try again')
+      );
+      if (!granted) return;
+    }
     const payout = slot.rewardCoins * (doubledByAd ? 2 : 1);
     const s = simRef.current;
     s.totalCoins += payout;
@@ -2505,19 +2665,44 @@ export const LoopSmithCanvas: React.FC = () => {
     syncHud();
   };
 
-  const handleCloseScheduledInterstitial = () => {
+  const handleCloseScheduledInterstitial = useCallback(() => {
     const s = simRef.current;
     s.activeGameplaySec = 0;
     s.adBreakPhase = 'NONE';
     s.adWarningRemaining = 0;
     s.adPreCountdown = 0;
-    s.interstitialPreloaded = true;
+    if (isNativePlatform()) {
+      s.interstitialPreloaded = false;
+      void preloadNativeInterstitial().then((ready) => {
+        simRef.current.interstitialPreloaded = ready;
+      });
+    } else {
+      s.interstitialPreloaded = true;
+    }
     if (s.state === 'PLAYING') {
       s.reviveInvuln = Math.max(s.reviveInvuln, 1.5);
     }
-    webSoundEngine.enabled = !muted;
+    webSoundEngine.enabled = !mutedRef.current;
     syncHud();
-  };
+  }, [syncHud]);
+
+  useEffect(() => {
+    if (hud.adBreakPhase !== 'AD_SHOWING' || !isNativePlatform()) {
+      interstitialLaunchRef.current = false;
+      return;
+    }
+    if (interstitialLaunchRef.current) return;
+    interstitialLaunchRef.current = true;
+    nativeAdActiveRef.current = true;
+    setNativeAdActive(true);
+    webSoundEngine.enabled = false;
+    void showNativeInterstitial().finally(() => {
+      nativeAdActiveRef.current = false;
+      setNativeAdActive(false);
+      interstitialLaunchRef.current = false;
+      handleCloseScheduledInterstitial();
+    });
+  }, [hud.adBreakPhase, handleCloseScheduledInterstitial]);
 
   const equippedSkinDef = SKIN_OPTIONS.find((item) => item.id === equippedSkin) ?? SKIN_OPTIONS[0];
   const readyMissionCount = missions.filter((m) => m.completed).length;
@@ -2726,7 +2911,7 @@ export const LoopSmithCanvas: React.FC = () => {
                       STARTING IN {Math.max(1, Math.min(3, Math.ceil(hud.adPreCountdown)))}S · AUDIO MUTED
                     </div>
                   </div>
-                ) : (
+                ) : !isNative ? (
                   <div className="w-full max-w-[310px] rounded-2xl border border-[#FFB800]/75 bg-gradient-to-b from-[#0D1322] to-[#141D33] p-5 shadow-[0_0_32px_rgba(255,184,0,0.22)]">
                     <div className="font-mono text-[9.5px] font-bold tracking-widest text-[#FFB800]">
                       INTERSTITIAL AD BREAK
@@ -2744,6 +2929,12 @@ export const LoopSmithCanvas: React.FC = () => {
                     >
                       CLOSE AD &amp; RESUME
                     </button>
+                  </div>
+                ) : (
+                  <div className="w-full max-w-[260px] rounded-2xl border border-[#00F0FF]/40 bg-[#0D1322]/90 px-5 py-4">
+                    <div className="font-mono text-[10px] font-semibold tracking-wider text-slate-200">
+                      Ad break paused · Audio muted
+                    </div>
                   </div>
                 )}
               </div>
@@ -3350,8 +3541,8 @@ export const LoopSmithCanvas: React.FC = () => {
             />
           )}
 
-          {/* ISOLATED REWARDED VIDEO FLOW MODAL (e.g. MEGA_PACK_SKIP) */}
-          {rewardedAdModal.open && (
+          {/* WEB PREVIEW ONLY — ISOLATED REWARDED VIDEO SIMULATOR */}
+          {!isNative && rewardedAdModal.open && (
             <div className="absolute inset-0 z-50 flex items-center justify-center bg-[#090C14]/92 backdrop-blur-sm p-5 text-center">
               <div className="w-full max-w-[310px] rounded-2xl border border-[#FFB800]/80 bg-gradient-to-b from-[#0D1322] to-[#141D33] p-5 shadow-[0_0_32px_rgba(255,184,0,0.24)]">
                 <div className="font-mono text-[9.5px] font-bold tracking-widest text-[#FFB800]">
@@ -3382,6 +3573,12 @@ export const LoopSmithCanvas: React.FC = () => {
                   </button>
                 </div>
               </div>
+            </div>
+          )}
+
+          {!shopOpen && hudNotice && (
+            <div className="pointer-events-none absolute inset-x-4 bottom-4 z-50 rounded-xl border border-[#00F0FF]/70 bg-[#0D1322]/95 px-3 py-2 text-center font-mono text-[11px] font-semibold text-white shadow-lg">
+              {hudNotice}
             </div>
           )}
         </div>
