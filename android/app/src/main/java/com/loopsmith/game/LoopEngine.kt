@@ -93,9 +93,16 @@ enum class NodeType(
     RED_HAZARD(basePoints = 0, coinReward = 0, radiusDp = 11.2f, hitRadiusDp = 11.2f)
 }
 
+enum class OuterRingColor {
+    AMBER,
+    TEAL,
+    CORAL
+}
+
 enum class TempoWave {
-    ESCALATING_HAZARDS,
-    GOLD_RUSH
+    FLOW,
+    POLARITY,
+    PULSE
 }
 
 enum class TrailGlow(
@@ -175,7 +182,14 @@ data class GameNode(
     var spawnGraceTimer: Float = 0.65f,
     var telegraphTimer: Float = 0f,
     var pulseActiveTimer: Float = 0f,
-    var pulseCooldown: Float = 3.5f + Random.nextFloat() * 3.0f
+    var pulseCooldown: Float = 3.5f + Random.nextFloat() * 3.0f,
+    var nearMissGlow: Float = 0f,
+    var outerRing: OuterRingColor = OuterRingColor.AMBER,
+    var outerRingAlpha: Float = 0f,
+    var isPhaseNode: Boolean = false,
+    var phaseArmed: Boolean = false,
+    var phaseTimer: Float = 2.5f,
+    var phaseTickTimer: Float = 0.6f
 )
 
 data class ParticleFX(
@@ -186,7 +200,37 @@ data class ParticleFX(
     var radius: Float,
     var color: Int,
     var life: Float,
-    val maxLife: Float
+    val maxLife: Float,
+    val isShard: Boolean = false,
+    var angle: Float = 0f,
+    val spin: Float = 0f,
+    val aspect: Float = 0.55f
+)
+
+data class RippleFX(
+    val x: Float,
+    val y: Float,
+    var radius: Float,
+    val maxRadius: Float,
+    var delay: Float,
+    var life: Float,
+    val maxLife: Float,
+    val alpha: Float,
+    val color: Int
+)
+
+data class CapturedImplosionFX(
+    val startX: Float,
+    val startY: Float,
+    val targetX: Float,
+    val targetY: Float,
+    val type: NodeType,
+    val radius: Float,
+    val rotation: Float,
+    var delay: Float = 0f,
+    var life: Float,
+    val maxLife: Float,
+    var shattered: Boolean = false
 )
 
 data class FloatingCallout(
@@ -324,6 +368,7 @@ class LoopEngine(
         private set
     var tutorialOverlayAlpha: Float = 0f
         private set
+    private var tutorialOverlayFading: Boolean = false
     var tutorialTargetCenter: Point2D = Point2D(0f, 0f)
         private set
     var tutorialTargetRadius: Float = 86f * density
@@ -331,12 +376,18 @@ class LoopEngine(
 
     var score: Int = 0
         private set
+    var lastScoreGain: Int = 0
+        private set
+    var lastScoreGainTimer: Float = 0f
+        private set
     var runCoins: Int = 0
         private set
     var combo: Int = 1
         private set
+    var loopStreak: Int = 0
+        private set
     var comboTimer: Float = 0f
-    val comboWindowSec: Float = 4.0f
+    val comboWindowSec: Float = 4.2f
     var shieldCharges: Int = 0
         private set
 
@@ -405,9 +456,11 @@ class LoopEngine(
     // Tempo wave cycle: 45s escalating hazards + 15s hazard-free Gold Rush
     var waveNumber: Int = 1
         private set
-    var currentWave: TempoWave = TempoWave.ESCALATING_HAZARDS
+    var currentWave: TempoWave = TempoWave.FLOW
         private set
-    var waveTimeRemaining: Float = ESCALATING_WAVE_SEC
+    var waveTimeRemaining: Float = WAVE_DURATION_SEC
+        private set
+    var syncChain: Int = 0
         private set
     private var cycleElapsedSec = 0f
 
@@ -447,6 +500,7 @@ class LoopEngine(
 
     // Pause overlay touch bounds
     val pauseResumeRect = RectF()
+    val pauseMuteRect = RectF()
     val pausePlayAgainRect = RectF()
     val pauseHomeRect = RectF()
 
@@ -471,6 +525,8 @@ class LoopEngine(
     val lassoPath = ArrayList<Point2D>(256)
     val nodes = ArrayList<GameNode>(32)
     val particles = ArrayList<ParticleFX>(256)
+    val ripples = ArrayList<RippleFX>(32)
+    val implosions = ArrayList<CapturedImplosionFX>(24)
     val callouts = ArrayList<FloatingCallout>(32)
     val shockwaves = ArrayList<ShockwaveFX>(16)
     val zapArcs = ArrayList<ZapArcFX>(24)
@@ -479,6 +535,7 @@ class LoopEngine(
     private var isDrawing = false
     private var trailTickCount = 0
     private val grazedHazardIds = HashSet<Long>()
+    private val grazedHazardPositions = HashMap<Long, Point2D>()
     private var nodeSpawnTimer = 0.35f
     private var hazardSpawnTimer = 1.4f
 
@@ -570,15 +627,15 @@ class LoopEngine(
     }
 
     private fun computeVisualRadius(type: NodeType): Float {
-        if (width <= 0f) return type.radiusDp * density
+        if (width <= 0f) return type.radiusDp * density * 1.25f
         val cellW = width / 6f
         val cellRatio = when (type) {
-            NodeType.CYAN -> 0.19f
-            NodeType.GOLD -> 0.20f
-            NodeType.MAGENTA_PULSE -> 0.205f
-            NodeType.RED_HAZARD -> 0.20f
+            NodeType.CYAN -> 0.24f
+            NodeType.GOLD -> 0.255f
+            NodeType.MAGENTA_PULSE -> 0.26f
+            NodeType.RED_HAZARD -> 0.235f
         }
-        return min(type.radiusDp * density, cellW * cellRatio)
+        return min(type.radiusDp * density * 1.28f, cellW * cellRatio)
     }
 
     private fun computeHitRadius(type: NodeType, visualRadius: Float): Float {
@@ -619,6 +676,7 @@ class LoopEngine(
         isDailyStreakModalOpen = false
         isTutorialActive = false
         tutorialOverlayAlpha = 0f
+        tutorialOverlayFading = false
         isDrawing = false
         lassoPath.clear()
         nodes.clear()
@@ -702,6 +760,7 @@ class LoopEngine(
         homeRevealProgress = 1f
         isTutorialActive = false
         tutorialOverlayAlpha = 0f
+        tutorialOverlayFading = false
         isDrawing = false
         lassoPath.clear()
         nodes.clear()
@@ -772,22 +831,29 @@ class LoopEngine(
         feverProgress = if (mythicActiveThisRun) 0.50f else 0f
         feverTimeRemaining = 0f
         waveNumber = 1
-        currentWave = TempoWave.ESCALATING_HAZARDS
+        currentWave = TempoWave.FLOW
         cycleElapsedSec = 0f
-        waveTimeRemaining = ESCALATING_WAVE_SEC
+        waveTimeRemaining = WAVE_DURATION_SEC
+        syncChain = 0
         hitStopTimer = 0f
         shakeAmplitude = 0f
         shakeX = 0f
         shakeY = 0f
 
+        lastScoreGain = 0
+        lastScoreGainTimer = 0f
         lassoPath.clear()
         nodes.clear()
         particles.clear()
+        ripples.clear()
+        implosions.clear()
         callouts.clear()
         shockwaves.clear()
         zapArcs.clear()
         loopFlashes.clear()
+        loopStreak = 0
         grazedHazardIds.clear()
+        grazedHazardPositions.clear()
         isDrawing = false
         trailTickCount = 0
         nodeSpawnTimer = 0.25f
@@ -799,6 +865,7 @@ class LoopEngine(
         val shouldShowTutorial = forceTutorial || !hasSeenTutorial
         isTutorialActive = shouldShowTutorial
         tutorialOverlayAlpha = if (shouldShowTutorial) 1f else 0f
+        tutorialOverlayFading = false
 
         if (width > 0f && height > 0f) {
             if (shouldShowTutorial) {
@@ -937,6 +1004,27 @@ class LoopEngine(
         }
     }
 
+    fun onAppBackgrounded() {
+        synchronized(lock) {
+            if (state == EngineState.PLAYING) {
+                state = EngineState.PAUSED
+                isDrawing = false
+                lassoPath.clear()
+                grazedHazardIds.clear()
+                grazedHazardPositions.clear()
+            }
+        }
+    }
+
+    private fun completeTutorialIfActive() {
+        if (isTutorialActive) {
+            isTutorialActive = false
+            tutorialOverlayFading = false
+            hasSeenTutorial = true
+            prefs.edit().putBoolean(KEY_HAS_SEEN_TUTORIAL, true).apply()
+        }
+    }
+
     fun update(dt: Float) {
         synchronized(lock) {
             if (width <= 0f || height <= 0f) return
@@ -955,7 +1043,7 @@ class LoopEngine(
                 return
             }
 
-            if (!isTutorialActive && tutorialOverlayAlpha > 0f) {
+            if ((!isTutorialActive || tutorialOverlayFading) && tutorialOverlayAlpha > 0f) {
                 tutorialOverlayAlpha = max(0f, tutorialOverlayAlpha - dt * 3.0f)
             }
 
@@ -1067,10 +1155,12 @@ class LoopEngine(
                     updateMissionsForType(MissionType.SURVIVE_SECONDS_RUN, survivalWholeSec, isCumulative = false)
                 }
 
-                if (combo > 1) {
+                if (combo > 1 || loopStreak > 0) {
                     comboTimer -= simDt
                     if (comboTimer <= 0f) {
                         combo = 1
+                        loopStreak = 0
+                        syncChain = 0
                         comboTimer = 0f
                     }
                 }
@@ -1081,81 +1171,98 @@ class LoopEngine(
                 }
 
                 cycleElapsedSec += simDt
-                if (cycleElapsedSec >= FULL_CYCLE_SEC) {
-                    cycleElapsedSec -= FULL_CYCLE_SEC
+                if (cycleElapsedSec >= WAVE_DURATION_SEC) {
+                    cycleElapsedSec -= WAVE_DURATION_SEC
                     waveNumber += 1
+                    val waveCycle = TempoWave.values()
+                    val nextWave = waveCycle[(waveNumber - 1) % waveCycle.size]
+                    currentWave = nextWave
+                    syncChain = 0
                     grantWaveClearCoins()
-                }
 
-                val prevWave = currentWave
-                if (cycleElapsedSec < ESCALATING_WAVE_SEC) {
-                    currentWave = TempoWave.ESCALATING_HAZARDS
-                    waveTimeRemaining = ESCALATING_WAVE_SEC - cycleElapsedSec
-                } else {
-                    currentWave = TempoWave.GOLD_RUSH
-                    waveTimeRemaining = FULL_CYCLE_SEC - cycleElapsedSec
-                }
+                    emitRipples(
+                        width * 0.5f,
+                        height * 0.5f,
+                        rings = 2,
+                        maxRadiusDp = max(width, height) / density * 0.56f,
+                        alpha = 0.26f,
+                        color = Color.rgb(245, 196, 105)
+                    )
+                    soundManager.playWaveChord()
 
-                if (prevWave != currentWave) {
-                    if (currentWave == TempoWave.GOLD_RUSH) {
-                        convertHazardsToGold(announce = "GOLD RUSH · 15s")
-                    } else {
-                        callouts.add(
-                            FloatingCallout(
-                                text = "WAVE $waveNumber",
-                                x = width * 0.5f,
-                                y = height * 0.30f,
-                                vy = -28f * density,
-                                color = Color.rgb(0, 240, 255),
-                                life = 1.2f,
-                                maxLife = 1.2f,
-                                scale = 1.35f
-                            )
-                        )
+                    val candidates = nodes.filter { it.type != NodeType.RED_HAZARD }
+                    when (nextWave) {
+                        TempoWave.POLARITY -> {
+                            for (cand in candidates) {
+                                cand.isPhaseNode = false
+                                cand.phaseArmed = false
+                                cand.outerRing = pickContrastingOuterRing(cand.type)
+                            }
+                        }
+                        TempoWave.PULSE -> {
+                            val targetCount = min(4, max(3, candidates.size / 2))
+                            for ((idx, cand) in candidates.withIndex()) {
+                                cand.isPhaseNode = idx < targetCount
+                                cand.phaseArmed = idx % 2 == 1
+                                cand.phaseTimer = PHASE_STATE_SEC - (idx % 2) * 0.9f
+                                cand.phaseTickTimer = 0.5f
+                            }
+                        }
+                        TempoWave.FLOW -> {
+                            for (cand in candidates) {
+                                cand.isPhaseNode = false
+                                cand.phaseArmed = false
+                            }
+                        }
                     }
                 }
+                waveTimeRemaining = max(0f, WAVE_DURATION_SEC - cycleElapsedSec)
 
                 val nonHazardCount = nodes.count { it.type != NodeType.RED_HAZARD }
                 val hazardCount = nodes.size - nonHazardCount
-                val maxNonHazards = 16
+                val cycleBoost = ((waveNumber - 1) / 3) * 0.14f
 
                 nodeSpawnTimer -= simDt
-                if (nodeSpawnTimer <= 0f && nonHazardCount < maxNonHazards) {
+                if (nodeSpawnTimer <= 0f && nonHazardCount < 14) {
                     spawnStandardOrBonusNode()
-                    nodeSpawnTimer = if (currentWave == TempoWave.GOLD_RUSH) {
-                        0.30f
-                    } else {
-                        max(0.38f, 0.84f - waveNumber * 0.05f)
-                    }
+                    nodeSpawnTimer = max(0.42f, 0.85f - cycleBoost * 0.35f)
                 }
 
-                if (currentWave == TempoWave.ESCALATING_HAZARDS && feverTimeRemaining <= 0f) {
-                    val hazardCap = when {
-                        waveNumber <= 1 -> 3
-                        waveNumber == 2 -> 4
-                        waveNumber == 3 -> 6
-                        waveNumber == 4 -> 7
-                        else -> min(12, 5 + waveNumber)
-                    }
-                    hazardSpawnTimer -= simDt
-                    if (hazardSpawnTimer <= 0f && hazardCount < hazardCap) {
-                        spawnHazardNode()
-                        hazardSpawnTimer = when {
-                            waveNumber <= 1 -> 1.75f
-                            waveNumber <= 3 -> 1.35f
-                            else -> max(0.75f, 1.85f - waveNumber * 0.14f)
+                if (currentWave == TempoWave.PULSE) {
+                    val phaseCount = nodes.count { it.isPhaseNode && it.type != NodeType.RED_HAZARD }
+                    if (phaseCount < 3) {
+                        val pool = nodes.firstOrNull { !it.isPhaseNode && it.type != NodeType.RED_HAZARD }
+                        if (pool != null) {
+                            pool.isPhaseNode = true
+                            pool.phaseArmed = false
+                            pool.phaseTimer = PHASE_STATE_SEC
+                            pool.phaseTickTimer = 0.5f
                         }
                     }
                 }
 
-                val crowdThreshold = 7
+                if (feverTimeRemaining <= 0f) {
+                    val baseCap = when (currentWave) {
+                        TempoWave.PULSE -> 2
+                        TempoWave.POLARITY -> 3
+                        TempoWave.FLOW -> 2
+                    }
+                    val hazardCap = min(8, baseCap + ((waveNumber - 1) / 3))
+                    hazardSpawnTimer -= simDt
+                    if (hazardSpawnTimer <= 0f && hazardCount < hazardCap) {
+                        spawnHazardNode()
+                        hazardSpawnTimer = max(0.95f, 1.85f - cycleBoost * 0.45f)
+                    }
+                }
+
+                val crowdThreshold = 8
                 if (nonHazardCount > crowdThreshold) {
                     val excess = nonHazardCount - crowdThreshold
                     val shieldFactor = max(
                         0.45f,
                         1f - upgradeLevels[ArmoryUpgrade.SHIELD_MATRIX.ordinal] * 0.08f
                     )
-                    val fillRate = (0.014f + excess * 0.011f) * shieldFactor
+                    val fillRate = (0.012f + excess * 0.010f) * shieldFactor
                     overloadProgress = (overloadProgress + fillRate * simDt).coerceAtMost(1f)
                 } else {
                     overloadProgress = max(0f, overloadProgress - 0.025f * simDt)
@@ -1167,13 +1274,8 @@ class LoopEngine(
                 }
             }
 
-            val speedScale = if (isTutorialActive) {
-                0.35f
-            } else if (currentWave == TempoWave.GOLD_RUSH) {
-                1.22f
-            } else {
-                1f + (waveNumber - 1) * 0.12f
-            }
+            val cycleSpeed = 1f + ((waveNumber - 1) / 3) * 0.14f
+            val speedScale = if (isTutorialActive) 0.35f else cycleSpeed
             stepNodePhysics(simDt, speedScale = speedScale, freezeHazards = isTutorialActive, isHomeShowcase = false)
 
             if (isDrawing && lassoPath.isNotEmpty()) {
@@ -1196,6 +1298,33 @@ class LoopEngine(
         for (node in nodes) {
             if (node.spawnGraceTimer > 0f) {
                 node.spawnGraceTimer = max(0f, node.spawnGraceTimer - dt)
+            }
+            if (node.nearMissGlow > 0f) {
+                node.nearMissGlow = max(0f, node.nearMissGlow - dt * 2.4f)
+            }
+            if (node.type != NodeType.RED_HAZARD && !node.isPhaseNode) {
+                val targetAlpha = if (currentWave == TempoWave.POLARITY) 1f else 0f
+                val diff = targetAlpha - node.outerRingAlpha
+                node.outerRingAlpha = if (abs(diff) > 0.005f) {
+                    node.outerRingAlpha + diff * min(1f, dt * 4.2f)
+                } else {
+                    targetAlpha
+                }
+            }
+            if (!isHomeShowcase && state == EngineState.PLAYING && node.isPhaseNode && node.type != NodeType.RED_HAZARD) {
+                node.phaseTimer -= dt
+                if (node.phaseTimer <= 0f) {
+                    node.phaseArmed = !node.phaseArmed
+                    node.phaseTimer = PHASE_STATE_SEC
+                    node.phaseTickTimer = 0.05f
+                }
+                if (node.phaseArmed) {
+                    node.phaseTickTimer -= dt
+                    if (node.phaseTickTimer <= 0f) {
+                        node.phaseTickTimer = 0.62f
+                        soundManager.playPulseTick()
+                    }
+                }
             }
             if (freezeHazards && node.type == NodeType.RED_HAZARD) {
                 continue
@@ -1415,11 +1544,9 @@ class LoopEngine(
                 EngineState.SHOP -> return
             }
 
-            // Dismiss tutorial the instant the player touches the arena to draw
+            // Keep tutorial active (hazards frozen) during the first drag while fading the ghost hint
             if (isTutorialActive) {
-                isTutorialActive = false
-                hasSeenTutorial = true
-                prefs.edit().putBoolean(KEY_HAS_SEEN_TUTORIAL, true).apply()
+                tutorialOverlayFading = true
             } else if (isVip() && !empUsedThisRun) {
                 // VIP EMP Pulse (Active Ability): double-tap arena once per run
                 val nowMs = System.currentTimeMillis()
@@ -1436,10 +1563,12 @@ class LoopEngine(
                 }
             }
 
+            emitRipples(x, y, rings = 2, maxRadiusDp = 74f, alpha = 0.18f, color = Color.rgb(248, 250, 252))
             isDrawing = true
             lassoPath.clear()
             lassoPath.add(Point2D(x, y))
             grazedHazardIds.clear()
+            grazedHazardPositions.clear()
             trailTickCount = 0
         }
     }
@@ -1506,9 +1635,14 @@ class LoopEngine(
             ) {
                 return
             }
+            val wasDrawing = isDrawing
             isDrawing = false
             lassoPath.clear()
             grazedHazardIds.clear()
+            grazedHazardPositions.clear()
+            if (wasDrawing && state == EngineState.PLAYING) {
+                completeTutorialIfActive()
+            }
         }
     }
 
@@ -1581,6 +1715,10 @@ class LoopEngine(
     private fun handlePauseTouch(x: Float, y: Float) {
         when {
             pauseResumeRect.contains(x, y) -> state = EngineState.PLAYING
+            !pauseMuteRect.isEmpty && pauseMuteRect.contains(x, y) -> {
+                val nowMuted = soundManager.toggleMute()
+                prefs.edit().putBoolean(KEY_MUTED, nowMuted).apply()
+            }
             pausePlayAgainRect.contains(x, y) -> startNewRunInternal(forceTutorial = false)
             pauseHomeRect.contains(x, y) -> initHomeShowcaseInternal()
         }
@@ -2436,17 +2574,19 @@ class LoopEngine(
     }
 
     private fun checkSegmentHazards(segA: Point2D, segB: Point2D): Boolean {
-        val grazeDistance = 18f * density
+        val streakMult = loopStreak.coerceIn(1, 5)
+        val nearInnerMargin = 15f * density
+        val nearOuterMargin = 45f * density
 
         for (node in nodes) {
-            if (node.type != NodeType.RED_HAZARD || node.spawnGraceTimer > 0f) continue
+            val isArmedPhase = node.isPhaseNode && node.phaseArmed
+            if ((node.type != NodeType.RED_HAZARD && !isArmedPhase) || node.spawnGraceTimer > 0f) continue
 
             val distSq = pointToSegmentDistanceSq(node.pos, segA, segB)
-            val pulseMult = if (node.pulseActiveTimer > 0f) 1.55f else 1f
+            val pulseMult = if (!isArmedPhase && node.pulseActiveTimer > 0f) 1.55f else 1f
             val lethalRadius = node.radius * pulseMult + 2.5f * density
             if (distSq <= lethalRadius * lethalRadius) {
                 if (reviveInvulnTimer > 0f) {
-                    // 3-second post-revive invulnerability shield ignores collision cleanly
                     if (grazedHazardIds.add(node.id)) {
                         spawnBurst(node.pos.x, node.pos.y, Color.rgb(0, 240, 255), 10)
                     }
@@ -2462,7 +2602,8 @@ class LoopEngine(
                     node.spawnGraceTimer = 1.2f + shieldLvl * 0.25f
                     node.telegraphTimer = 0f
                     node.pulseActiveTimer = 0f
-                    spawnBurst(node.pos.x, node.pos.y, Color.rgb(0, 240, 255), 22)
+                    node.nearMissGlow = 0f
+                    spawnBurst(node.pos.x, node.pos.y, Color.rgb(0, 240, 255), 22, glassShatter = true)
                     shockwaves.add(
                         ShockwaveFX(
                             x = node.pos.x,
@@ -2491,51 +2632,57 @@ class LoopEngine(
                     return false
                 }
 
-                // Deduct 15% of current unbanked runCoins on hazard collision
-                if (runCoins > 0) {
-                    val penalty = max(1, ceil(runCoins * 0.15f).toInt())
-                    runCoins = max(0, runCoins - penalty)
-                    callouts.add(
-                        FloatingCallout(
-                            text = "-$penalty C",
-                            x = node.pos.x,
-                            y = node.pos.y - 16f * density,
-                            vy = -38f * density,
-                            color = Color.rgb(255, 59, 92),
-                            life = 1.0f,
-                            maxLife = 1.0f,
-                            scale = 1.15f
-                        )
+                // Direct hazard touch shatters the active lasso with calm low thud, shake, and combo reset
+                node.nearMissGlow = 1f
+                val stride = max(1, lassoPath.size / 10)
+                var idx = 0
+                while (idx < lassoPath.size) {
+                    val lp = lassoPath[idx]
+                    spawnBurst(
+                        lp.x,
+                        lp.y,
+                        if (idx % 2 == 0) Color.rgb(220, 71, 90) else Color.rgb(248, 250, 252),
+                        4,
+                        glassShatter = true
                     )
+                    idx += stride
                 }
-
-                spawnBurst(node.pos.x, node.pos.y, Color.rgb(255, 59, 92), 28)
-                handleDefeatBreach("HAZARD COLLISION", node.pos.copyPt())
+                spawnBurst(node.pos.x, node.pos.y, Color.rgb(220, 71, 90), 16, glassShatter = true)
+                emitRipples(node.pos.x, node.pos.y, rings = 2, maxRadiusDp = 86f, alpha = 0.28f, color = Color.rgb(220, 71, 90))
+                shakeAmplitude = 9.5f * density
+                combo = 1
+                loopStreak = 0
+                syncChain = 0
+                comboTimer = 0f
+                isDrawing = false
+                lassoPath.clear()
+                grazedHazardIds.clear()
+                grazedHazardPositions.clear()
+                soundManager.playLassoShatterThud()
+                callouts.add(
+                    FloatingCallout(
+                        text = "SHATTERED",
+                        x = node.pos.x,
+                        y = node.pos.y - 20f * density,
+                        vy = -34f * density,
+                        color = Color.rgb(242, 109, 125),
+                        life = 0.78f,
+                        maxLife = 0.78f,
+                        scale = 0.96f
+                    )
+                )
                 return true
             }
 
-            val grazeOuter = node.radius * pulseMult + grazeDistance
-            if (distSq <= grazeOuter * grazeOuter && grazedHazardIds.add(node.id)) {
-                val mythicScoreMult = if (mythicActiveThisRun) 1.5f else 1f
-                val grazeBonus = (75 * combo * mythicScoreMult).toInt()
-                score += grazeBonus
-                if (feverTimeRemaining <= 0f) {
-                    addFeverCharge(0.06f)
+            val nearInner = lethalRadius + nearInnerMargin
+            val nearOuter = lethalRadius + nearOuterMargin
+            if (distSq >= nearInner * nearInner && distSq <= nearOuter * nearOuter) {
+                node.nearMissGlow = 1f
+                if (grazedHazardIds.add(node.id)) {
+                    soundManager.playGrazeTick(streakMult)
+                    hapticManager.vibrateGraze()
                 }
-                callouts.add(
-                    FloatingCallout(
-                        text = "+2x GRAZE",
-                        x = node.pos.x,
-                        y = node.pos.y - 16f * density,
-                        vy = -48f * density,
-                        color = Color.rgb(255, 184, 0),
-                        life = 0.85f,
-                        maxLife = 0.85f,
-                        scale = 1.05f
-                    )
-                )
-                soundManager.playGrazeTick(combo)
-                hapticManager.vibrateGraze()
+                grazedHazardPositions[node.id] = node.pos.copyPt()
             }
         }
         return false
@@ -2807,22 +2954,48 @@ class LoopEngine(
     }
 
     private fun resolveClosedLoop(polygon: List<Point2D>) {
+        val activeStreakTier = loopStreak.coerceIn(1, 5)
+        val edgeMagnetPx = (6f + (activeStreakTier - 1) * 5.5f) * density
+
         val centroid = computeCentroid(polygon)
-        val trailColor = getComboTrailColor()
-        loopFlashes.add(
-            LoopFlashFX(
-                vertices = polygon,
-                fillColor = Color.argb(65, Color.red(trailColor), Color.green(trailColor), Color.blue(trailColor)),
-                strokeColor = Color.WHITE,
-                life = 0.42f,
-                maxLife = 0.42f
+        val trappedArmed = nodes.firstOrNull {
+            it.isPhaseNode && it.phaseArmed && isNodeCapturedByPolygon(it.pos, it.hitRadius, polygon, 2f * density)
+        }
+        if (trappedArmed != null) {
+            trappedArmed.nearMissGlow = 1f
+            spawnBurst(trappedArmed.pos.x, trappedArmed.pos.y, Color.rgb(220, 71, 90), 16, glassShatter = true)
+            emitRipples(trappedArmed.pos.x, trappedArmed.pos.y, rings = 2, maxRadiusDp = 86f, alpha = 0.28f, color = Color.rgb(220, 71, 90))
+            shakeAmplitude = 9.5f * density
+            combo = 1
+            loopStreak = 0
+            syncChain = 0
+            comboTimer = 0f
+            isDrawing = false
+            lassoPath.clear()
+            grazedHazardIds.clear()
+            grazedHazardPositions.clear()
+            soundManager.playLassoShatterThud()
+            callouts.add(
+                FloatingCallout(
+                    text = "ARMED • SHATTERED",
+                    x = trappedArmed.pos.x,
+                    y = trappedArmed.pos.y - 20f * density,
+                    vy = -34f * density,
+                    color = Color.rgb(242, 109, 125),
+                    life = 0.85f,
+                    maxLife = 0.85f,
+                    scale = 0.94f
+                )
             )
-        )
+            return
+        }
 
         val initiallyCaptured = ArrayList<GameNode>()
         for (i in nodes.size - 1 downTo 0) {
             val node = nodes[i]
-            if (node.type != NodeType.RED_HAZARD && isNodeCapturedByPolygon(node.pos, node.hitRadius, polygon)) {
+            if (node.type != NodeType.RED_HAZARD &&
+                isNodeCapturedByPolygon(node.pos, node.hitRadius, polygon, edgeMagnetPx)
+            ) {
                 initiallyCaptured.add(node)
                 nodes.removeAt(i)
             }
@@ -2830,9 +3003,14 @@ class LoopEngine(
 
         if (initiallyCaptured.isEmpty()) {
             soundManager.playEmptyLoop()
+            loopStreak = 0
+            syncChain = 0
+            combo = 1
+            comboTimer = 0f
             lassoPath.clear()
             isDrawing = false
             grazedHazardIds.clear()
+            grazedHazardPositions.clear()
             return
         }
 
@@ -2892,6 +3070,9 @@ class LoopEngine(
         val totalPopped = poppedAll.size
         val comboMultLvl = upgradeLevels[ArmoryUpgrade.COMBO_MULTIPLIER.ordinal]
         val coinSurgeLvl = upgradeLevels[ArmoryUpgrade.COIN_SURGE.ordinal]
+        loopStreak += 1
+        val streakMult = loopStreak.coerceIn(1, 5)
+        val momentumT = (streakMult - 1) / 4f
         combo = (combo + totalPopped).coerceAtMost(30)
         comboTimer = comboWindowSec + comboMultLvl * 0.5f
 
@@ -2902,18 +3083,93 @@ class LoopEngine(
         val vipFeverCoinMult = if (monetizationManager.isVip() && feverTimeRemaining > 0f) 3f else 1f
         val upgradeCoinMult = 1f + coinSurgeLvl * 0.15f
 
+        var polaritySynced = false
+        var polarityMismatch = false
+        if (currentWave == TempoWave.POLARITY) {
+            val ringSet = HashSet<OuterRingColor>()
+            for (n in initiallyCaptured) {
+                if (!n.isPhaseNode) ringSet.add(n.outerRing)
+            }
+            if (initiallyCaptured.size >= 2 && ringSet.size == 1) {
+                polaritySynced = true
+                syncChain = (syncChain + 1).coerceAtMost(5)
+                for (i in 0 until initiallyCaptured.size - 1) {
+                    zapArcs.add(
+                        ZapArcFX(
+                            x1 = initiallyCaptured[i].pos.x,
+                            y1 = initiallyCaptured[i].pos.y,
+                            x2 = initiallyCaptured[i + 1].pos.x,
+                            y2 = initiallyCaptured[i + 1].pos.y,
+                            color = Color.rgb(255, 243, 214),
+                            life = 0.44f,
+                            maxLife = 0.44f
+                        )
+                    )
+                }
+                soundManager.playSyncChime(syncChain)
+            } else if (ringSet.size >= 2) {
+                polarityMismatch = true
+                syncChain = 0
+            }
+        }
+
         var rawPoints = 0
         var goldCount = 0
+        var dormantPhaseBonus = 0
+        val staggerSec = if (totalPopped > 1) min(0.032f, 0.09f / totalPopped) else 0f
 
-        for (n in poppedAll) {
-            rawPoints += n.type.basePoints
+        for ((idx, n) in poppedAll.withIndex()) {
+            if (n.isPhaseNode && !n.phaseArmed) {
+                rawPoints += 300
+                dormantPhaseBonus += 300
+            } else {
+                rawPoints += n.type.basePoints
+            }
             if (n.type == NodeType.GOLD) {
                 goldCount++
             }
-            spawnBurst(n.pos.x, n.pos.y, colorForNodeType(n.type), 16)
+            implosions.add(
+                CapturedImplosionFX(
+                    startX = n.pos.x,
+                    startY = n.pos.y,
+                    targetX = centroid.x,
+                    targetY = centroid.y,
+                    type = n.type,
+                    radius = n.radius,
+                    rotation = n.rotation,
+                    delay = idx * staggerSec,
+                    life = 0.12f,
+                    maxLife = 0.12f
+                )
+            )
         }
 
-        val totalGain = (rawPoints * combo * feverMultiplier * mythicScoreMult * upgradeScoreMult).toInt()
+        val syncMult = if (polaritySynced) max(2, syncChain + 1) else 1
+        val effectiveSyncMult = if (polaritySynced) max(combo, syncMult) + syncChain else 1
+        val loopGain = if (polarityMismatch) {
+            rawPoints
+        } else {
+            val mult = if (polaritySynced) effectiveSyncMult else combo
+            (rawPoints * mult * feverMultiplier * mythicScoreMult * upgradeScoreMult).toInt()
+        }
+        var nearMissBonus = 0
+        for ((_, hPos) in grazedHazardPositions) {
+            nearMissBonus += 500
+            callouts.add(
+                FloatingCallout(
+                    text = "RAZOR CLOSE • +500",
+                    x = hPos.x,
+                    y = hPos.y - 24f * density,
+                    vy = -32f * density,
+                    color = Color.rgb(245, 196, 105),
+                    life = 1.05f,
+                    maxLife = 1.05f,
+                    scale = 0.90f
+                )
+            )
+            emitRipples(hPos.x, hPos.y, rings = 1, maxRadiusDp = 78f, alpha = 0.25f, color = Color.rgb(245, 196, 105))
+        }
+        val totalGain = loopGain + nearMissBonus
 
         // Tighter skill-based coin drops: exclusively from Gold stars or 5x+ combo chains (+1 C to +3 C scaled)
         val comboCoinBase = when {
@@ -2930,11 +3186,14 @@ class LoopEngine(
         }
 
         score += totalGain
+        lastScoreGain = totalGain
+        lastScoreGainTimer = 2.2f
         runCoins += coinsEarned
         if (score > highScore) {
             highScore = score
             prefs.edit().putInt(KEY_HIGH_SCORE, highScore).apply()
         }
+        completeTutorialIfActive()
         if (!isTutorialActive) {
             updateMissionsForType(MissionType.SCORE_SINGLE_RUN, score, isCumulative = false)
             updateMissionsForType(MissionType.POP_NODES_TOTAL, totalPopped, isCumulative = true)
@@ -2951,50 +3210,60 @@ class LoopEngine(
             addFeverCharge(0.08f + totalPopped * 0.055f)
         }
 
-        if (totalPopped >= 3 || hadChainReaction) {
-            hitStopTimer = 0.040f
-            shakeAmplitude = min(14f, 4f + totalPopped * 1.8f) * density
-        } else {
-            shakeAmplitude = 3.5f * density
-        }
+        hitStopTimer = 0.030f
+        shakeAmplitude = min(7.0f, 2.0f + totalPopped * 0.75f + momentumT * 1.4f) * density
 
-        shockwaves.add(
-            ShockwaveFX(
-                x = centroid.x,
-                y = centroid.y,
-                radius = 12f,
-                maxRadius = (80f + totalPopped * 14f) * density,
-                color = trailColor,
-                life = 0.38f,
-                maxLife = 0.38f
+        loopFlashes.add(
+            LoopFlashFX(
+                vertices = polygon,
+                fillColor = Color.argb(((0.13f + momentumT * 0.16f) * 255).toInt(), 245, 196, 105),
+                strokeColor = if (momentumT > 0.35f) Color.argb(240, 245, 196, 105) else Color.argb(215, 248, 250, 252),
+                life = 0.36f + momentumT * 0.12f,
+                maxLife = 0.36f + momentumT * 0.12f
             )
         )
 
-        val label = buildString {
-            append("+").append(totalGain)
-            if (combo > 1) append(" x").append(combo)
-            if (coinsEarned > 0) append(" · +").append(coinsEarned).append("C")
-            if (hadChainReaction) append(" ZAP!")
+        emitRipples(
+            centroid.x,
+            centroid.y,
+            rings = 3,
+            maxRadiusDp = min(172f, 92f + totalPopped * 16f + momentumT * 18f),
+            alpha = 0.24f + momentumT * 0.08f,
+            color = Color.rgb(245, 196, 105)
+        )
+
+        val calloutText = when {
+            polaritySynced -> String.format(Locale.US, "+%,d • x%d", loopGain, effectiveSyncMult)
+            dormantPhaseBonus > 0 -> String.format(Locale.US, "+%,d • DORMANT", loopGain)
+            !polarityMismatch && streakMult >= 2 -> String.format(Locale.US, "+%,d • x%d", loopGain, streakMult)
+            else -> String.format(Locale.US, "+%,d", loopGain)
+        }
+        val calloutColor = when {
+            polaritySynced -> Color.rgb(255, 243, 214)
+            polarityMismatch -> Color.rgb(203, 213, 225)
+            streakMult >= 2 -> Color.rgb(245, 196, 105)
+            else -> Color.rgb(248, 250, 252)
         }
         callouts.add(
             FloatingCallout(
-                text = label,
+                text = calloutText,
                 x = centroid.x,
                 y = centroid.y,
-                vy = -52f * density,
-                color = if (coinsEarned > 0 || totalPopped >= 3) Color.rgb(255, 184, 0) else Color.WHITE,
-                life = 0.92f,
-                maxLife = 0.92f,
-                scale = if (totalPopped >= 3) 1.22f else 1f
+                vy = -36f * density,
+                color = calloutColor,
+                life = 0.96f,
+                maxLife = 0.96f,
+                scale = if (polaritySynced || totalPopped >= 3 || streakMult >= 3) 1.12f else 0.98f
             )
         )
 
-        soundManager.playPopChime(combo, totalPopped, hadChainReaction)
+        soundManager.playPopChime(streakMult, totalPopped, hadChainReaction)
         hapticManager.vibrateLoopClosure()
 
         lassoPath.clear()
         isDrawing = false
         grazedHazardIds.clear()
+        grazedHazardPositions.clear()
     }
 
     private fun grantWaveClearCoins() {
@@ -3171,19 +3440,17 @@ class LoopEngine(
 
         val roll = Random.nextFloat()
         val type = when {
-            currentWave == TempoWave.GOLD_RUSH -> {
-                if (roll < 0.55f) NodeType.GOLD
-                else if (roll < 0.72f) NodeType.MAGENTA_PULSE
-                else NodeType.CYAN
-            }
-            roll < 0.14f -> NodeType.MAGENTA_PULSE
-            roll < 0.30f -> NodeType.GOLD
+            roll < 0.16f -> NodeType.MAGENTA_PULSE
+            roll < 0.36f -> NodeType.GOLD
             else -> NodeType.CYAN
         }
 
         val speed = (34f + Random.nextFloat() * 42f) * density
         val angle = Random.nextFloat() * 2f * PI.toFloat()
         val vr = computeVisualRadius(type)
+        val shouldPhase = currentWave == TempoWave.PULSE &&
+            nodes.count { it.isPhaseNode } < 4 &&
+            Random.nextFloat() < 0.45f
         nodes.add(
             GameNode(
                 id = nextNodeId++,
@@ -3192,9 +3459,24 @@ class LoopEngine(
                 type = type,
                 radius = vr,
                 hitRadius = computeHitRadius(type, vr),
-                phase = Random.nextFloat() * 6.28f
+                phase = Random.nextFloat() * 6.28f,
+                outerRing = pickContrastingOuterRing(type),
+                outerRingAlpha = if (currentWave == TempoWave.POLARITY) 0.1f else 0f,
+                isPhaseNode = shouldPhase,
+                phaseArmed = false,
+                phaseTimer = PHASE_STATE_SEC,
+                phaseTickTimer = 0.6f
             )
         )
+    }
+
+    private fun pickContrastingOuterRing(type: NodeType): OuterRingColor {
+        val pool = when (type) {
+            NodeType.CYAN -> arrayOf(OuterRingColor.AMBER, OuterRingColor.CORAL)
+            NodeType.GOLD -> arrayOf(OuterRingColor.TEAL, OuterRingColor.CORAL)
+            else -> arrayOf(OuterRingColor.AMBER, OuterRingColor.TEAL, OuterRingColor.CORAL)
+        }
+        return pool[Random.nextInt(pool.size)]
     }
 
     private fun spawnHazardNode() {
@@ -3241,35 +3523,97 @@ class LoopEngine(
         )
     }
 
-    private fun spawnBurst(x: Float, y: Float, color: Int, count: Int) {
+    private fun emitRipples(x: Float, y: Float, rings: Int, maxRadiusDp: Float, alpha: Float, color: Int) {
+        var factor = 1f
+        for (i in 0 until rings) {
+            val life = 0.85f + i * 0.18f
+            ripples.add(
+                RippleFX(
+                    x = x,
+                    y = y,
+                    radius = (6f + i * 4f) * density,
+                    maxRadius = (maxRadiusDp + i * 34f) * density,
+                    delay = i * 0.11f,
+                    life = life,
+                    maxLife = life,
+                    alpha = alpha * factor,
+                    color = color
+                )
+            )
+            factor *= 0.76f
+        }
+    }
+
+    private fun spawnBurst(x: Float, y: Float, color: Int, count: Int, glassShatter: Boolean = false) {
         for (i in 0 until count) {
             val a = Random.nextFloat() * 2f * PI.toFloat()
-            val sp = (65f + Random.nextFloat() * 210f) * density
-            val life = 0.25f + Random.nextFloat() * 0.34f
+            val isShard = glassShatter && (i % 3 != 0)
+            val sp = (if (isShard) 52f + Random.nextFloat() * 145f else 42f + Random.nextFloat() * 115f) * density
+            val life = if (isShard) 0.36f + Random.nextFloat() * 0.38f else 0.26f + Random.nextFloat() * 0.32f
             particles.add(
                 ParticleFX(
                     x = x,
                     y = y,
                     vx = cos(a) * sp,
                     vy = sin(a) * sp,
-                    radius = (2.2f + Random.nextFloat() * 3.2f) * density,
-                    color = color,
+                    radius = (if (isShard) 3.2f + Random.nextFloat() * 3.8f else 1.6f + Random.nextFloat() * 2.2f) * density,
+                    color = if (isShard && i % 2 == 0) Color.rgb(248, 250, 252) else color,
                     life = life,
-                    maxLife = life
+                    maxLife = life,
+                    isShard = isShard,
+                    angle = Random.nextFloat() * 360f,
+                    spin = (Random.nextFloat() - 0.5f) * 520f,
+                    aspect = 0.45f + Random.nextFloat() * 0.38f
                 )
             )
         }
     }
 
     private fun updateVisualFX(dt: Float) {
+        if (lastScoreGainTimer > 0f) {
+            lastScoreGainTimer = max(0f, lastScoreGainTimer - dt)
+        }
         for (i in particles.size - 1 downTo 0) {
             val p = particles[i]
             p.x += p.vx * dt
             p.y += p.vy * dt
-            p.vx *= 0.93f
-            p.vy *= 0.93f
+            val damp = if (p.isShard) 0.945f else 0.93f
+            p.vx *= damp
+            p.vy *= damp
+            if (p.isShard) {
+                p.angle += p.spin * dt
+            }
             p.life -= dt
             if (p.life <= 0f) particles.removeAt(i)
+        }
+        for (i in ripples.size - 1 downTo 0) {
+            val rp = ripples[i]
+            if (rp.delay > 0f) {
+                rp.delay -= dt
+                continue
+            }
+            rp.life -= dt
+            val prog = 1f - (rp.life / rp.maxLife).coerceIn(0f, 1f)
+            val inv = 1f - prog
+            val eased = 1f - inv * inv
+            rp.radius = rp.maxRadius * eased
+            if (rp.life <= 0f) ripples.removeAt(i)
+        }
+        for (i in implosions.size - 1 downTo 0) {
+            val imp = implosions[i]
+            if (imp.delay > 0f) {
+                imp.delay = max(0f, imp.delay - dt)
+                continue
+            }
+            imp.life -= dt
+            if (imp.life <= 0f) {
+                if (!imp.shattered) {
+                    imp.shattered = true
+                    spawnBurst(imp.targetX, imp.targetY, colorForNodeType(imp.type), 12, glassShatter = true)
+                    emitRipples(imp.targetX, imp.targetY, rings = 1, maxRadiusDp = 68f + imp.radius / density * 2.4f, alpha = 0.20f, color = colorForNodeType(imp.type))
+                }
+                implosions.removeAt(i)
+            }
         }
         for (i in callouts.size - 1 downTo 0) {
             val c = callouts[i]
@@ -3299,17 +3643,14 @@ class LoopEngine(
         if (activeTrail != TrailGlow.CYBER_CYAN) {
             return activeTrail.previewColor
         }
-        if (feverTimeRemaining > 0f || combo >= 10) return Color.rgb(232, 121, 249)
-        if (combo >= 6) return Color.rgb(255, 184, 0)
-        if (combo >= 3) return Color.rgb(52, 211, 153)
-        return Color.rgb(0, 240, 255)
+        return Color.rgb(245, 196, 105)
     }
 
     fun colorForNodeType(type: NodeType): Int = when (type) {
-        NodeType.CYAN -> Color.rgb(0, 240, 255)
-        NodeType.GOLD -> Color.rgb(255, 184, 0)
-        NodeType.MAGENTA_PULSE -> Color.rgb(232, 121, 249)
-        NodeType.RED_HAZARD -> Color.rgb(255, 59, 92)
+        NodeType.CYAN -> Color.rgb(60, 226, 216)
+        NodeType.GOLD -> Color.rgb(245, 173, 92)
+        NodeType.MAGENTA_PULSE -> Color.rgb(185, 152, 247)
+        NodeType.RED_HAZARD -> Color.rgb(220, 71, 90)
     }
 
     private fun segmentsIntersect(a: Point2D, b: Point2D, c: Point2D, d: Point2D): Point2D? {
@@ -3423,19 +3764,29 @@ class LoopEngine(
     private fun isNodeCapturedByPolygon(
         center: Point2D,
         hitRadius: Float,
-        polygon: List<Point2D>
+        polygon: List<Point2D>,
+        edgeMagnetPx: Float = 0f
     ): Boolean {
         if (isPointInPolygon(center, polygon)) return true
         val probe = hitRadius * 0.60f
-        if (probe <= 0f) return false
-        val probePoints = arrayOf(
-            Point2D(center.x + probe, center.y),
-            Point2D(center.x - probe, center.y),
-            Point2D(center.x, center.y + probe),
-            Point2D(center.x, center.y - probe)
-        )
-        for (pt in probePoints) {
-            if (isPointInPolygon(pt, polygon)) return true
+        if (probe > 0f) {
+            val probePoints = arrayOf(
+                Point2D(center.x + probe, center.y),
+                Point2D(center.x - probe, center.y),
+                Point2D(center.x, center.y + probe),
+                Point2D(center.x, center.y - probe)
+            )
+            for (pt in probePoints) {
+                if (isPointInPolygon(pt, polygon)) return true
+            }
+        }
+        if (edgeMagnetPx > 0f && polygon.size >= 3) {
+            val maxSq = edgeMagnetPx * edgeMagnetPx
+            for (i in polygon.indices) {
+                val a = polygon[i]
+                val b = polygon[(i + 1) % polygon.size]
+                if (pointToSegmentDistanceSq(center, a, b) <= maxSq) return true
+            }
         }
         return false
     }
@@ -3490,9 +3841,9 @@ class LoopEngine(
         private const val KEY_MISSION_PROG_PREFIX = "mission_slot_prog_"
 
         private const val MEGA_VAULT_COOLDOWN_MS = 15L * 60L * 1000L
-        private const val ESCALATING_WAVE_SEC = 45f
-        private const val GOLD_RUSH_WAVE_SEC = 15f
-        private const val FULL_CYCLE_SEC = ESCALATING_WAVE_SEC + GOLD_RUSH_WAVE_SEC
+        const val WAVE_DURATION_SEC = 20f
+        const val PHASE_STATE_SEC = 2.5f
+        const val PHASE_TELEGRAPH_SEC = 0.5f
         const val REVIVE_COUNTDOWN_SEC = 3.0f
         const val SCHEDULED_AD_INTERVAL_SEC = 180f
         const val SCHEDULED_AD_WARNING_SEC = 30f

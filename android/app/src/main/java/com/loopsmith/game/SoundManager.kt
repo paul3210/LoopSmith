@@ -78,23 +78,20 @@ class SoundManager {
 
     fun playPopChime(combo: Int, nodeCount: Int, isChainPulse: Boolean) {
         if (muted.get() || released.get()) return
-        val semitones = min((combo - 1).coerceAtLeast(0), 14)
-        val pitchScale = 2.0.pow(semitones / 12.0).toFloat()
-
-        val baseNotes = when {
-            isChainPulse -> floatArrayOf(392.00f, 523.25f, 659.25f, 783.99f, 1046.50f)
-            nodeCount >= 3 -> floatArrayOf(329.63f, 440.00f, 523.25f, 659.25f)
-            else -> floatArrayOf(329.63f, 440.00f, 659.25f)
-        }
+        val pentatonic = floatArrayOf(523.25f, 587.33f, 659.25f, 783.99f, 880.00f, 1046.50f, 1174.66f, 1318.51f, 1567.98f, 1760.00f)
+        val offset = (combo - 1).coerceIn(0, 4)
+        val count = if (isChainPulse) nodeCount.coerceIn(4, 6) else nodeCount.coerceIn(1, 5)
 
         executor.execute {
             if (muted.get() || released.get()) return@execute
-            val scaled = FloatArray(baseNotes.size) { i -> baseNotes[i] * pitchScale }
+            val scaled = FloatArray(count) { i ->
+                pentatonic[(offset + i).coerceAtMost(pentatonic.lastIndex)]
+            }
             val pcm = synthesizeArpeggio(
                 frequencies = scaled,
                 stepGapSec = 0.032f,
-                noteDurationSec = 0.20f,
-                amplitude = 0.36f
+                noteDurationSec = 0.32f,
+                amplitude = 0.34f
             )
             playPcmBlocking(pcm)
         }
@@ -102,17 +99,75 @@ class SoundManager {
 
     fun playGrazeTick(combo: Int) {
         if (muted.get() || released.get()) return
-        val semitones = min((combo - 1).coerceAtLeast(0), 12)
-        val pitchScale = 2.0.pow(semitones / 12.0).toFloat()
+        val lift = 1f + (combo - 1).coerceIn(0, 4) * 0.055f
 
         executor.execute {
             if (muted.get() || released.get()) return@execute
             val pcm = synthesizeSineTriangle(
-                freqStart = 1180f * pitchScale,
-                freqEnd = 1560f * pitchScale,
-                durationSec = 0.055f,
-                amplitude = 0.30f,
-                triangleMix = 0.45f
+                freqStart = 1480f * lift,
+                freqEnd = 1120f * lift,
+                durationSec = 0.068f,
+                amplitude = 0.24f,
+                triangleMix = 0.35f
+            )
+            playPcmBlocking(pcm)
+        }
+    }
+
+    fun playLassoShatterThud() {
+        if (muted.get() || released.get()) return
+        executor.execute {
+            if (muted.get() || released.get()) return@execute
+            val pcm = synthesizeSineTriangle(
+                freqStart = 132f,
+                freqEnd = 42f,
+                durationSec = 0.24f,
+                amplitude = 0.42f,
+                triangleMix = 0.50f
+            )
+            playPcmBlocking(pcm)
+        }
+    }
+
+    fun playWaveChord() {
+        if (muted.get() || released.get()) return
+        executor.execute {
+            if (muted.get() || released.get()) return@execute
+            val pcm = synthesizeArpeggio(
+                frequencies = floatArrayOf(261.63f, 392.00f, 493.88f, 587.33f, 659.25f),
+                stepGapSec = 0.040f,
+                noteDurationSec = 0.72f,
+                amplitude = 0.24f
+            )
+            playPcmBlocking(pcm)
+        }
+    }
+
+    fun playPulseTick() {
+        if (muted.get() || released.get()) return
+        executor.execute {
+            if (muted.get() || released.get()) return@execute
+            val pcm = synthesizeSineTriangle(
+                freqStart = 640f,
+                freqEnd = 420f,
+                durationSec = 0.042f,
+                amplitude = 0.10f,
+                triangleMix = 0.20f
+            )
+            playPcmBlocking(pcm)
+        }
+    }
+
+    fun playSyncChime(syncLevel: Int) {
+        if (muted.get() || released.get()) return
+        val lift = 2.0.pow(((syncLevel - 1).coerceIn(0, 4) * 2.0) / 12.0).toFloat()
+        executor.execute {
+            if (muted.get() || released.get()) return@execute
+            val pcm = synthesizeArpeggio(
+                frequencies = floatArrayOf(523.25f * lift, 783.99f * lift, 1046.50f * lift),
+                stepGapSec = 0.025f,
+                noteDurationSec = 0.36f,
+                amplitude = 0.28f
             )
             playPcmBlocking(pcm)
         }

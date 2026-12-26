@@ -46,14 +46,23 @@ class GameView(
     @Volatile
     private var viewHeight = 0f
 
-    // Obsidian & Neon Palette
-    private val bgColor = Color.rgb(9, 12, 20)        // #090C14
-    private val cardColor = Color.rgb(17, 22, 37)    // #111625
-    private val cyanColor = Color.rgb(0, 240, 255)   // #00F0FF
-    private val goldColor = Color.rgb(255, 184, 0)   // #FFB800
-    private val magentaColor = Color.rgb(232, 121, 249)
+    @Volatile
+    private var safeTopPx = 0f
+
+    fun setSafeTopInset(topPx: Float) {
+        safeTopPx = max(0f, topPx)
+    }
+
+    // Minimalist Matte Slate-Obsidian & Frosted-Glass Palette
+    private val bgColor = Color.rgb(18, 22, 30)       // #12161E
+    private val cardColor = Color.rgb(27, 33, 45)     // #1B212D
+    private val cyanColor = Color.rgb(60, 226, 216)   // #3CE2D8
+    private val goldColor = Color.rgb(245, 196, 105)  // #F5C469
+    private val pearlColor = Color.rgb(248, 250, 252) // #F8FAFC
+    private val amberColor = Color.rgb(245, 173, 92)  // #F5AD5C
+    private val magentaColor = Color.rgb(185, 152, 247) // #B998F7
     private val emeraldColor = Color.rgb(52, 211, 153)
-    private val hazardColor = Color.rgb(255, 59, 92)
+    private val hazardColor = Color.rgb(220, 71, 90)  // #DC475A
 
     private val gridPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
@@ -240,7 +249,6 @@ class GameView(
         }
 
         if (engine.state != EngineState.TITLE && engine.state != EngineState.HOME) {
-            drawBottomLeftEnergyBar(canvas, h)
             drawHud(canvas, w)
         } else {
             engine.muteButtonRect.setEmpty()
@@ -274,6 +282,7 @@ class GameView(
                 drawCallouts(canvas)
             }
             EngineState.PLAYING -> {
+                drawBottomLeftEnergyBar(canvas, h)
                 when (engine.adBreakPhase) {
                     AdBreakPhase.WARNING_PILL -> drawAdBreakWarningPill(canvas, w)
                     AdBreakPhase.PRE_AD_COUNTDOWN, AdBreakPhase.AD_SHOWING -> {
@@ -296,47 +305,40 @@ class GameView(
     }
 
     private fun drawArenaGrid(canvas: Canvas, w: Float, h: Float) {
-        val vipHyperGold = engine.state == EngineState.PLAYING &&
-            engine.isVip() &&
-            engine.feverTimeRemaining > 0f
-
-        if (vipHyperGold) {
-            val pulse = (0.72f + 0.28f * sin(engine.timeSec * 8f))
-            gridPaint.color = Color.argb((44 * pulse).toInt(), 255, 184, 0)
-            outerFramePaint.color = Color.argb((165 * pulse).toInt(), 255, 184, 0)
-            fillPaint.shader = RadialGradient(
-                w * 0.5f,
-                h * 0.5f,
-                max(w, h) * 0.65f,
-                Color.argb((26 * pulse).toInt(), 255, 184, 0),
-                Color.TRANSPARENT,
-                Shader.TileMode.CLAMP
-            )
-            canvas.drawRect(0f, 0f, w, h, fillPaint)
-            fillPaint.shader = null
-        } else {
-            gridPaint.color = Color.argb(26, 0, 240, 255)
-            outerFramePaint.color = Color.argb(56, 0, 240, 255)
+        // Minimalist matte slate-obsidian backdrop (#12161E) with soft centered radial ambient glow
+        val ambientPulse = 0.88f + 0.12f * sin(engine.timeSec * 0.85f)
+        val ambientR = max(w, h) * 0.56f
+        val centerColor = when {
+            engine.feverTimeRemaining > 0f -> Color.argb((24 * ambientPulse).toInt(), 245, 196, 105)
+            engine.currentWave == TempoWave.POLARITY -> Color.argb((78 * ambientPulse).toInt(), 48, 50, 112)
+            engine.currentWave == TempoWave.PULSE -> Color.argb((74 * ambientPulse).toInt(), 40, 68, 84)
+            else -> Color.argb((72 * ambientPulse).toInt(), 56, 72, 98)
         }
-
-        val colStep = w / 6f
-        val rowStep = h / 11f
-        val driftX = (engine.timeSec * 8f * density) % colStep
-        val driftY = (engine.timeSec * 5f * density) % rowStep
-
-        var x = -colStep + driftX
-        while (x < w + colStep) {
-            canvas.drawLine(x, 0f, x, h, gridPaint)
-            x += colStep
+        val midColor = when {
+            engine.feverTimeRemaining > 0f -> Color.argb((54 * ambientPulse).toInt(), 48, 44, 52)
+            engine.currentWave == TempoWave.POLARITY -> Color.argb((52 * ambientPulse).toInt(), 26, 28, 60)
+            engine.currentWave == TempoWave.PULSE -> Color.argb((50 * ambientPulse).toInt(), 22, 36, 46)
+            else -> Color.argb((50 * ambientPulse).toInt(), 30, 37, 50)
         }
-        var y = -rowStep + driftY
-        while (y < h + rowStep) {
-            canvas.drawLine(0f, y, w, y, gridPaint)
-            y += rowStep
-        }
+        fillPaint.shader = RadialGradient(
+            w * 0.5f,
+            h * 0.48f,
+            ambientR,
+            intArrayOf(centerColor, midColor, Color.TRANSPARENT),
+            floatArrayOf(0f, 0.48f, 1f),
+            Shader.TileMode.CLAMP
+        )
+        canvas.drawRect(0f, 0f, w, h, fillPaint)
+        fillPaint.shader = null
 
-        // Subtle 1px full-bleed outer border frame
-        canvas.drawRect(0.5f, 0.5f, w - 0.5f, h - 0.5f, outerFramePaint)
+        // Faint concentric water-like ripples (emitted on tap & loop closure)
+        for (rp in engine.ripples) {
+            if (rp.delay > 0f) continue
+            val p = (rp.life / rp.maxLife).coerceIn(0f, 1f)
+            strokePaint.color = withAlpha(rp.color, (255f * rp.alpha * p * p).toInt().coerceIn(0, 255))
+            strokePaint.strokeWidth = 1.25f * density * (0.4f + 0.6f * p)
+            canvas.drawCircle(rp.x, rp.y, rp.radius, strokePaint)
+        }
     }
 
     private fun drawVipCyberDrone(canvas: Canvas) {
@@ -406,33 +408,47 @@ class GameView(
         val top = bottom - barH
         val radius = barW * 0.5f
 
+        val energy = engine.overloadProgress.coerceIn(0f, 1f)
+        val isOverloadWarn = energy >= 0.72f
+        val warnT = ((energy - 0.72f) / 0.28f).coerceIn(0f, 1f)
+        val baseAccent = if (isOverloadWarn) lerpRgb(amberColor, hazardColor, warnT) else cyanColor
+
         reusableRect.set(left, top, left + barW, bottom)
         fillPaint.color = Color.argb(140, 17, 22, 37)
         canvas.drawRoundRect(reusableRect, radius, radius, fillPaint)
 
-        strokePaint.color = withAlpha(cyanColor, 76)
+        strokePaint.color = withAlpha(baseAccent, if (isOverloadWarn) 145 else 76)
         strokePaint.strokeWidth = 1f
         canvas.drawRoundRect(reusableRect, radius, radius, strokePaint)
 
-        val energy = engine.overloadProgress.coerceIn(0f, 1f)
         if (energy > 0.005f) {
             val fillH = max(barW, barH * energy)
             val fillTop = bottom - fillH
             val barColor = if (energy >= 0.85f) {
                 val pulse = (195 + 60 * sin(engine.timeSec * 12f)).toInt().coerceIn(130, 255)
-                withAlpha(cyanColor, pulse)
+                withAlpha(baseAccent, pulse)
             } else {
-                withAlpha(cyanColor, 230)
+                withAlpha(baseAccent, 230)
             }
 
-            // Soft tight outer cyan glow
+            // Soft tight outer glow
             reusableRect.set(left - 1.5f * density, fillTop - 1f * density, left + barW + 1.5f * density, bottom + 1f * density)
-            fillPaint.color = withAlpha(cyanColor, 36)
+            fillPaint.color = withAlpha(baseAccent, if (isOverloadWarn) 56 else 36)
             canvas.drawRoundRect(reusableRect, radius + 1.5f * density, radius + 1.5f * density, fillPaint)
 
             reusableRect.set(left, fillTop, left + barW, bottom)
             fillPaint.color = barColor
             canvas.drawRoundRect(reusableRect, radius, radius, fillPaint)
+        }
+
+        if (isOverloadWarn) {
+            val labelAlpha = (175 + 75 * sin(engine.timeSec * 8f)).toInt().coerceIn(135, 250)
+            textPaint.textAlign = Paint.Align.LEFT
+            textPaint.textSize = 7.5f * density
+            textPaint.letterSpacing = 0.12f
+            textPaint.color = withAlpha(baseAccent, labelAlpha)
+            canvas.drawText("OVERLOAD", left, top - 6f * density, textPaint)
+            textPaint.letterSpacing = 0f
         }
     }
 
@@ -649,7 +665,7 @@ class GameView(
             -1
         }
 
-        val topY = 14f * density
+        val topY = max(14f * density, safeTopPx + 8f * density)
         val sidePad = 14f * density
         val streakSnap = engine.getDailyStreakSnapshot()
 
@@ -1429,40 +1445,67 @@ class GameView(
     }
 
     private fun drawPauseOverlay(canvas: Canvas, w: Float, h: Float) {
-        fillPaint.color = Color.argb(218, 9, 12, 20)
+        fillPaint.color = Color.argb(214, 18, 22, 30)
         canvas.drawRect(0f, 0f, w, h, fillPaint)
 
         val cx = w * 0.5f
         textPaint.textAlign = Paint.Align.CENTER
-        textPaint.textSize = 30f * density
-        textPaint.color = Color.WHITE
-        canvas.drawText("PAUSED", cx, h * 0.30f, textPaint)
+        textPaint.textSize = 26f * density
+        textPaint.color = Color.rgb(241, 245, 249)
+        canvas.drawText("Paused", cx, h * 0.30f, textPaint)
 
-        monoPaint.textAlign = Paint.Align.CENTER
-        monoPaint.textSize = 13f * density
-        monoPaint.color = cyanColor
+        textPaint.textSize = 12f * density
+        textPaint.color = goldColor
         canvas.drawText(
-            "SCORE ${engine.score} · WAVE ${engine.waveNumber}",
+            String.format(Locale.US, "%,d · WAVE %02d", engine.score, engine.waveNumber),
             cx,
             h * 0.345f,
-            monoPaint
+            textPaint
         )
 
-        val btnW = min(w * 0.72f, 250f * density)
-        val btnH = 48f * density
-        val gap = 14f * density
-        var y = h * 0.41f
+        val btnW = min(w * 0.68f, 236f * density)
+        val btnH = 44f * density
+        val gap = 12f * density
+        var y = h * 0.40f
 
         engine.pauseResumeRect.set(cx - btnW * 0.5f, y, cx + btnW * 0.5f, y + btnH)
-        drawPillButton(canvas, engine.pauseResumeRect, "RESUME", cyanColor, cyanColor, bgColor, 14.5f)
+        drawPillButton(canvas, engine.pauseResumeRect, "Resume", goldColor, goldColor, bgColor, 14f)
+        y += btnH + gap
+
+        engine.pauseMuteRect.set(cx - btnW * 0.5f, y, cx + btnW * 0.5f, y + btnH)
+        drawPillButton(
+            canvas,
+            engine.pauseMuteRect,
+            if (soundManager.isMuted()) "Sound Off" else "Sound On",
+            cardColor,
+            Color.argb(55, 248, 250, 252),
+            Color.rgb(241, 245, 249),
+            13f
+        )
         y += btnH + gap
 
         engine.pausePlayAgainRect.set(cx - btnW * 0.5f, y, cx + btnW * 0.5f, y + btnH)
-        drawPillButton(canvas, engine.pausePlayAgainRect, "PLAY AGAIN", cardColor, cyanColor, Color.WHITE, 13.5f)
+        drawPillButton(
+            canvas,
+            engine.pausePlayAgainRect,
+            "Restart",
+            cardColor,
+            Color.argb(55, 248, 250, 252),
+            Color.rgb(241, 245, 249),
+            13f
+        )
         y += btnH + gap
 
         engine.pauseHomeRect.set(cx - btnW * 0.5f, y, cx + btnW * 0.5f, y + btnH)
-        drawPillButton(canvas, engine.pauseHomeRect, "HOME", cardColor, goldColor, goldColor, 13.5f)
+        drawPillButton(
+            canvas,
+            engine.pauseHomeRect,
+            "Home",
+            Color.argb(30, 245, 196, 105),
+            withAlpha(goldColor, 95),
+            goldColor,
+            13f
+        )
     }
 
     private fun drawLoopFlashes(canvas: Canvas) {
@@ -1510,309 +1553,569 @@ class GameView(
         }
     }
 
-    private fun drawNodes(canvas: Canvas) {
-        val showGrazeZone = engine.state == EngineState.PLAYING && engine.lassoPath.isNotEmpty()
-        val t = engine.timeSec
+    private fun traceRoundedDiamond(path: Path, r: Float, cornerRatio: Float = 0.30f) {
+        val ext = r * 1.06f
+        val xs = floatArrayOf(0f, ext, 0f, -ext)
+        val ys = floatArrayOf(-ext, 0f, ext, 0f)
+        path.reset()
+        for (i in 0 until 4) {
+            val prev = (i + 3) % 4
+            val next = (i + 1) % 4
+            val p1x = xs[i] + (xs[prev] - xs[i]) * cornerRatio
+            val p1y = ys[i] + (ys[prev] - ys[i]) * cornerRatio
+            val p2x = xs[i] + (xs[next] - xs[i]) * cornerRatio
+            val p2y = ys[i] + (ys[next] - ys[i]) * cornerRatio
+            if (i == 0) path.moveTo(p1x, p1y) else path.lineTo(p1x, p1y)
+            path.quadTo(xs[i], ys[i], p2x, p2y)
+        }
+        path.close()
+    }
 
+    private fun drawTactileNode(
+        canvas: Canvas,
+        x: Float,
+        y: Float,
+        r: Float,
+        type: NodeType,
+        rotationDeg: Float,
+        alpha: Int,
+        pulsePhase: Float,
+        isTelegraph: Boolean,
+        isPulseActive: Boolean,
+        nearMissGlow: Float = 0f
+    ) {
+        val t = engine.timeSec
+        val af = alpha / 255f
+
+        // Delicate soft drop shadow underneath
+        val shadowR = r * 1.25f
+        fillPaint.shader = RadialGradient(
+            x,
+            y + r * 0.42f,
+            shadowR,
+            intArrayOf(Color.argb((122 * af).toInt(), 6, 8, 12), Color.argb((40 * af).toInt(), 6, 8, 12), Color.TRANSPARENT),
+            floatArrayOf(0f, 0.65f, 1f),
+            Shader.TileMode.CLAMP
+        )
+        canvas.drawCircle(x, y + r * 0.42f, shadowR, fillPaint)
+        fillPaint.shader = null
+
+        if (type == NodeType.RED_HAZARD) {
+            // Calm understated crimson ring when far away
+            val ringBreath = 1.15f + 0.08f * sin(t * 3.0f + pulsePhase)
+            if (isTelegraph || isPulseActive) {
+                val ringR = if (isTelegraph) r * 1.38f else r * 1.48f
+                strokePaint.color = if (isTelegraph) {
+                    withAlpha(goldColor, ((115 + 75 * sin(t * 20f)) * af).toInt().coerceIn(50, 235))
+                } else {
+                    withAlpha(hazardColor, (150 * af).toInt())
+                }
+                strokePaint.strokeWidth = 1.6f * density
+                canvas.drawCircle(x, y, ringR, strokePaint)
+            } else {
+                strokePaint.color = withAlpha(hazardColor, (42 * af).toInt())
+                strokePaint.strokeWidth = 1.0f * density
+                canvas.drawCircle(x, y, r * ringBreath, strokePaint)
+            }
+
+            // Razor-close crimson proximity telegraph warning ring
+            if (nearMissGlow > 0.02f) {
+                val warnR = r + (15f + (1f - nearMissGlow) * 6f) * density
+                strokePaint.color = Color.argb((224f * nearMissGlow * af).toInt().coerceIn(0, 255), 239, 68, 92)
+                strokePaint.strokeWidth = 1.5f * density
+                canvas.drawCircle(x, y, warnR, strokePaint)
+
+                strokePaint.color = Color.argb((82f * nearMissGlow * af).toInt().coerceIn(0, 255), 255, 145, 160)
+                strokePaint.strokeWidth = 0.8f * density
+                canvas.drawCircle(x, y, r + 45f * density, strokePaint)
+            }
+        } else {
+            val haloColor = when (type) {
+                NodeType.CYAN -> Color.argb((42 * af).toInt(), 60, 226, 216)
+                NodeType.MAGENTA_PULSE -> Color.argb((42 * af).toInt(), 185, 152, 247)
+                else -> Color.argb((42 * af).toInt(), 245, 173, 92)
+            }
+            fillPaint.shader = RadialGradient(
+                x, y, r * 1.75f,
+                haloColor,
+                Color.TRANSPARENT,
+                Shader.TileMode.CLAMP
+            )
+            canvas.drawCircle(x, y, r * 1.75f, fillPaint)
+            fillPaint.shader = null
+        }
+
+        canvas.save()
+        canvas.translate(x, y)
+        canvas.rotate(rotationDeg)
+
+        when (type) {
+            NodeType.RED_HAZARD -> {
+                val outerR = r * 1.10f
+                val innerR = r * 0.56f
+                reusablePath.reset()
+                for (i in 0 until 16) {
+                    val rad = if (i % 2 == 0) outerR else innerR
+                    val a = PI * i / 8.0 - PI / 2.0
+                    val px = (cos(a) * rad).toFloat()
+                    val py = (sin(a) * rad).toFloat()
+                    if (i == 0) reusablePath.moveTo(px, py) else reusablePath.lineTo(px, py)
+                }
+                reusablePath.close()
+
+                fillPaint.shader = RadialGradient(
+                    -r * 0.25f, -r * 0.28f, outerR,
+                    intArrayOf(
+                        Color.argb((235 * af).toInt(), 128, 46, 62),
+                        Color.argb((240 * af).toInt(), 54, 22, 32),
+                        Color.argb((245 * af).toInt(), 26, 12, 18)
+                    ),
+                    floatArrayOf(0f, 0.55f, 1f),
+                    Shader.TileMode.CLAMP
+                )
+                canvas.drawPath(reusablePath, fillPaint)
+                fillPaint.shader = null
+
+                strokePaint.color = if (isTelegraph) {
+                    withAlpha(goldColor, (215 * af).toInt())
+                } else {
+                    Color.argb((148 * af).toInt(), 220, 71, 90)
+                }
+                strokePaint.strokeWidth = 1.2f * density
+                canvas.drawPath(reusablePath, strokePaint)
+
+                // Tight crimson core glow
+                fillPaint.shader = RadialGradient(
+                    -r * 0.08f, -r * 0.08f, r * 0.34f,
+                    intArrayOf(
+                        if (isTelegraph) withAlpha(goldColor, (240 * af).toInt()) else Color.argb((230 * af).toInt(), 255, 123, 142),
+                        if (isTelegraph) withAlpha(amberColor, (160 * af).toInt()) else Color.argb((210 * af).toInt(), 190, 42, 64),
+                        Color.TRANSPARENT
+                    ),
+                    floatArrayOf(0f, 0.6f, 1f),
+                    Shader.TileMode.CLAMP
+                )
+                canvas.drawCircle(0f, 0f, r * 0.34f, fillPaint)
+                fillPaint.shader = null
+            }
+            NodeType.MAGENTA_PULSE -> {
+                fillPaint.shader = RadialGradient(
+                    -r * 0.32f, -r * 0.36f, r,
+                    intArrayOf(
+                        Color.argb((108 * af).toInt(), 246, 240, 255),
+                        Color.argb((58 * af).toInt(), 185, 152, 247),
+                        Color.argb((88 * af).toInt(), 72, 58, 112),
+                        Color.argb((128 * af).toInt(), 34, 28, 56)
+                    ),
+                    floatArrayOf(0f, 0.42f, 0.84f, 1f),
+                    Shader.TileMode.CLAMP
+                )
+                canvas.drawCircle(0f, 0f, r, fillPaint)
+                fillPaint.shader = null
+
+                val coreR = r * 0.60f * (0.92f + 0.08f * sin(t * 4.2f + pulsePhase))
+                fillPaint.shader = RadialGradient(
+                    0f, 0f, coreR,
+                    intArrayOf(
+                        Color.argb((245 * af).toInt(), 245, 238, 255),
+                        Color.argb((198 * af).toInt(), 188, 155, 250),
+                        Color.TRANSPARENT
+                    ),
+                    floatArrayOf(0f, 0.45f, 1f),
+                    Shader.TileMode.CLAMP
+                )
+                canvas.drawCircle(0f, 0f, coreR, fillPaint)
+                fillPaint.shader = null
+
+                strokePaint.color = Color.argb((122 * af).toInt(), 232, 222, 255)
+                strokePaint.strokeWidth = 1.1f * density
+                canvas.drawCircle(0f, 0f, r - 0.5f * density, strokePaint)
+
+                fillPaint.color = Color.argb((115 * af).toInt(), 255, 255, 255)
+                canvas.drawCircle(-r * 0.30f, -r * 0.34f, r * 0.16f, fillPaint)
+            }
+            else -> {
+                val isAmber = type == NodeType.GOLD
+                traceRoundedDiamond(reusablePath, r, 0.30f)
+
+                fillPaint.shader = RadialGradient(
+                    -r * 0.30f, -r * 0.34f, r * 1.12f,
+                    if (isAmber) {
+                        intArrayOf(
+                            Color.argb((112 * af).toInt(), 255, 244, 222),
+                            Color.argb((62 * af).toInt(), 245, 173, 92),
+                            Color.argb((92 * af).toInt(), 116, 74, 38),
+                            Color.argb((132 * af).toInt(), 54, 34, 18)
+                        )
+                    } else {
+                        intArrayOf(
+                            Color.argb((108 * af).toInt(), 232, 254, 252),
+                            Color.argb((58 * af).toInt(), 60, 226, 216),
+                            Color.argb((92 * af).toInt(), 26, 86, 94),
+                            Color.argb((132 * af).toInt(), 14, 42, 50)
+                        )
+                    },
+                    floatArrayOf(0f, 0.44f, 0.84f, 1f),
+                    Shader.TileMode.CLAMP
+                )
+                canvas.drawPath(reusablePath, fillPaint)
+                fillPaint.shader = null
+
+                fillPaint.shader = RadialGradient(
+                    0f, 0f, r * 0.56f,
+                    if (isAmber) {
+                        intArrayOf(
+                            Color.argb((245 * af).toInt(), 255, 246, 224),
+                            Color.argb((205 * af).toInt(), 245, 178, 92),
+                            Color.TRANSPARENT
+                        )
+                    } else {
+                        intArrayOf(
+                            Color.argb((245 * af).toInt(), 234, 255, 253),
+                            Color.argb((205 * af).toInt(), 60, 226, 216),
+                            Color.TRANSPARENT
+                        )
+                    },
+                    floatArrayOf(0f, 0.42f, 1f),
+                    Shader.TileMode.CLAMP
+                )
+                canvas.drawCircle(0f, 0f, r * 0.56f, fillPaint)
+                fillPaint.shader = null
+
+                strokePaint.color = if (isAmber) {
+                    Color.argb((132 * af).toInt(), 255, 224, 178)
+                } else {
+                    Color.argb((122 * af).toInt(), 186, 250, 246)
+                }
+                strokePaint.strokeWidth = 1.05f * density
+                canvas.drawPath(reusablePath, strokePaint)
+
+                fillPaint.color = Color.argb((112 * af).toInt(), 255, 255, 255)
+                canvas.drawCircle(-r * 0.24f, -r * 0.26f, r * 0.14f, fillPaint)
+            }
+        }
+        canvas.restore()
+    }
+
+    private fun drawNodes(canvas: Canvas) {
+        val t = engine.timeSec
         for (node in engine.nodes) {
-            val color = engine.colorForNodeType(node.type)
             val isTelegraph = node.type == NodeType.RED_HAZARD && node.telegraphTimer > 0f
             val isPulseActive = node.type == NodeType.RED_HAZARD && node.pulseActiveTimer > 0f
-            val pulseScale = if (isPulseActive) 1.38f else 1f
-            val pulse = (1f + 0.08f * sin(t * 5.2f + node.phase)) * pulseScale
+            val pulseScale = if (isPulseActive) 1.25f else 1f
+            val pulse = (1f + 0.045f * sin(t * 3.2f + node.phase)) * pulseScale
             val r = node.radius * pulse
-            val alpha = if (node.spawnGraceTimer > 0f) 130 else 255
-
-            // Tight subtle outer halo (~55% to 60% of a 6-column cell width in diameter)
-            fillPaint.color = withAlpha(color, if (isPulseActive) 70 else if (node.spawnGraceTimer > 0f) 18 else 32)
-            canvas.drawCircle(node.pos.x, node.pos.y, r * 1.45f, fillPaint)
-
-            // Waves 5+ warning telegraph ring before danger radius expansion
-            if (isTelegraph) {
-                val warnRatio = (node.telegraphTimer / 0.85f).coerceIn(0f, 1f)
-                val warnR = node.radius * (1.2f + (1f - warnRatio) * 0.9f)
-                strokePaint.color = withAlpha(goldColor, (150 + 100 * sin(t * 24f)).toInt().coerceIn(80, 255))
-                strokePaint.strokeWidth = 2.0f * density
-                canvas.drawCircle(node.pos.x, node.pos.y, warnR, strokePaint)
-            } else if (isPulseActive) {
-                strokePaint.color = withAlpha(hazardColor, 200)
-                strokePaint.strokeWidth = 2.2f * density
-                canvas.drawCircle(node.pos.x, node.pos.y, node.radius * 1.55f, strokePaint)
+            val alpha = if (node.spawnGraceTimer > 0f) 132 else 255
+            // Polarity Wave contrasting outer halo ring
+            if (node.type != NodeType.RED_HAZARD && !node.isPhaseNode && node.outerRingAlpha > 0.02f) {
+                val ringColor = when (node.outerRing) {
+                    OuterRingColor.AMBER -> Color.rgb(245, 173, 92)
+                    OuterRingColor.TEAL -> Color.rgb(60, 226, 216)
+                    OuterRingColor.CORAL -> Color.rgb(242, 123, 114)
+                }
+                val ra = (alpha * node.outerRingAlpha).toInt().coerceIn(0, 255)
+                strokePaint.color = withAlpha(ringColor, (ra * 0.24f).toInt())
+                strokePaint.strokeWidth = 6.5f * density
+                canvas.drawCircle(node.pos.x, node.pos.y, r * 1.44f, strokePaint)
+                strokePaint.color = withAlpha(ringColor, (ra * 0.92f).toInt())
+                strokePaint.strokeWidth = 2.1f * density
+                canvas.drawCircle(node.pos.x, node.pos.y, r * 1.44f, strokePaint)
             }
 
-            if (node.type == NodeType.RED_HAZARD && showGrazeZone && node.spawnGraceTimer <= 0f) {
-                grazeRingPaint.color = withAlpha(goldColor, 85)
-                val grazeR = node.radius * (if (isPulseActive) 1.55f else 1f) + 18f * density
-                canvas.drawCircle(node.pos.x, node.pos.y, grazeR, grazeRingPaint)
+            if (node.isPhaseNode && node.type != NodeType.RED_HAZARD) {
+                val armed = node.phaseArmed
+                val isFlipTelegraph = node.phaseTimer <= LoopEngine.PHASE_TELEGRAPH_SEC
+                val teleProg = if (isFlipTelegraph) {
+                    (1f - (node.phaseTimer / LoopEngine.PHASE_TELEGRAPH_SEC).coerceIn(0f, 1f))
+                } else 0f
+                val ringR = when {
+                    isFlipTelegraph -> r * (1.72f - teleProg * 0.62f)
+                    armed -> r * (1.36f + 0.1f * sin(t * 9.5f + node.phase))
+                    else -> r * 1.46f
+                }
+                strokePaint.color = when {
+                    isFlipTelegraph && armed -> Color.argb(215, 94, 194, 198)
+                    isFlipTelegraph -> Color.argb(215, 239, 68, 92)
+                    armed -> Color.argb(185, 239, 68, 92)
+                    else -> Color.argb(72, 94, 194, 198)
+                }
+                strokePaint.strokeWidth = (if (armed || isFlipTelegraph) 1.85f else 1.1f) * density
+                canvas.drawCircle(node.pos.x, node.pos.y, ringR, strokePaint)
+
+                fillPaint.color = if (armed) Color.argb(145, 220, 71, 90) else Color.argb(88, 94, 194, 198)
+                canvas.drawCircle(node.pos.x, node.pos.y, r * 1.04f, fillPaint)
+                strokePaint.color = if (armed) Color.argb(190, 255, 152, 166) else Color.argb(140, 165, 224, 228)
+                strokePaint.strokeWidth = 1.25f * density
+                canvas.drawCircle(node.pos.x, node.pos.y, r * 1.04f, strokePaint)
+                fillPaint.color = if (armed) Color.rgb(255, 143, 160) else Color.rgb(169, 230, 232)
+                canvas.drawCircle(node.pos.x, node.pos.y, if (armed) r * 0.4f else r * 0.24f, fillPaint)
+            } else {
+                drawTactileNode(
+                    canvas,
+                    node.pos.x,
+                    node.pos.y,
+                    r,
+                    node.type,
+                    node.rotation,
+                    alpha,
+                    node.phase,
+                    isTelegraph,
+                    isPulseActive,
+                    node.nearMissGlow
+                )
             }
-
-            canvas.save()
-            canvas.translate(node.pos.x, node.pos.y)
-            canvas.rotate(node.rotation)
-
-            strokePaint.color = withAlpha(color, alpha)
-            strokePaint.strokeWidth = 2.0f * density
-
-            when (node.type) {
-                NodeType.CYAN -> {
-                    drawPolygon(canvas, 4, r, strokePaint)
-                    fillPaint.color = withAlpha(Color.WHITE, (215 * alpha / 255f).toInt())
-                    canvas.drawCircle(0f, 0f, r * 0.28f, fillPaint)
-                }
-                NodeType.GOLD -> {
-                    drawStar(canvas, 6, r * 1.08f, r * 0.50f, strokePaint)
-                    fillPaint.color = withAlpha(color, 120)
-                    canvas.drawCircle(0f, 0f, r * 0.34f, fillPaint)
-                }
-                NodeType.MAGENTA_PULSE -> {
-                    canvas.drawCircle(0f, 0f, r, strokePaint)
-                    val innerR = r * (0.42f + 0.12f * sin(t * 8f + node.phase))
-                    fillPaint.color = withAlpha(color, 175)
-                    canvas.drawCircle(0f, 0f, innerR, fillPaint)
-                }
-                NodeType.RED_HAZARD -> {
-                    drawStar(canvas, 8, r * 1.12f, r * 0.52f, strokePaint)
-                    fillPaint.color = withAlpha(if (isTelegraph) goldColor else color, 140)
-                    canvas.drawCircle(0f, 0f, r * 0.32f, fillPaint)
-                }
-            }
-            canvas.restore()
         }
+
+        // Captured nodes pulled smoothly inward toward centroid before shattering
+        for (imp in engine.implosions) {
+            val prog = 1f - (imp.life / imp.maxLife).coerceIn(0f, 1f)
+            val eased = prog * prog * (3f - 2f * prog)
+            val ix = imp.startX + (imp.targetX - imp.startX) * eased
+            val iy = imp.startY + (imp.targetY - imp.startY) * eased
+            val ir = max(3f * density, imp.radius * (1f - eased * 0.58f))
+            val alpha = (255f * max(0.15f, 1f - eased * 0.65f)).toInt()
+            drawTactileNode(canvas, ix, iy, ir, imp.type, imp.rotation + eased * 120f, alpha, 0f, false, false)
+        }
+    }
+
+    private fun lerpRgb(a: Int, b: Int, t: Float): Int {
+        val k = t.coerceIn(0f, 1f)
+        val r = (Color.red(a) + (Color.red(b) - Color.red(a)) * k).toInt()
+        val g = (Color.green(a) + (Color.green(b) - Color.green(a)) * k).toInt()
+        val bl = (Color.blue(a) + (Color.blue(b) - Color.blue(a)) * k).toInt()
+        return Color.rgb(r, g, bl)
     }
 
     private fun drawLassoTrail(canvas: Canvas, w: Float, h: Float) {
         val trail = engine.lassoPath
-        if (trail.size < 2) return
+        val n = trail.size
+        if (n < 2) return
 
-        reusablePath.reset()
-        reusablePath.moveTo(trail[0].x, trail[0].y)
-        for (i in 1 until trail.size) {
-            reusablePath.lineTo(trail[i].x, trail[i].y)
+        val momentumT = ((engine.loopStreak - 1) / 4f).coerceIn(0f, 1f)
+        val warmGoldBoost = momentumT * 0.38f
+
+        var closureBoost = 0f
+        if (n >= 6) {
+            val dx = trail[n - 1].x - trail[0].x
+            val dy = trail[n - 1].y - trail[0].y
+            val dist = kotlin.math.sqrt(dx * dx + dy * dy)
+            val maxD = 140f * density
+            closureBoost = ((1f - dist / maxD) * 0.45f).coerceIn(0f, 0.45f)
         }
 
-        val equipped = engine.getEffectiveEquippedTrail()
-        val goldStarActive = engine.isUsingGoldStarTrail()
-        val glowColor = engine.getComboTrailColor()
-        if (equipped != TrailGlow.CYBER_CYAN || goldStarActive) {
-            val c1 = if (equipped != TrailGlow.CYBER_CYAN) equipped.previewColor else goldColor
-            val c2 = if (equipped != TrailGlow.CYBER_CYAN) equipped.secondaryColor else Color.rgb(255, 107, 0)
-            val shader = LinearGradient(0f, 0f, w, h, intArrayOf(c1, c2, c1), null, Shader.TileMode.MIRROR)
-            trailOuterPaint.shader = shader
-            trailOuterPaint.alpha = 80
-            trailMidPaint.shader = shader
-            trailMidPaint.alpha = 195
-        } else {
-            trailOuterPaint.shader = null
-            trailMidPaint.shader = null
-            trailOuterPaint.color = withAlpha(glowColor, 68)
-            trailMidPaint.color = withAlpha(glowColor, 175)
-        }
+        // Smooth quadratic Bézier segments using pearl-to-gold for CYBER_CYAN or equipped/trial trail colors
+        val activeTrail = engine.getEffectiveEquippedTrail()
+        val isDefaultTrail = activeTrail == TrailGlow.CYBER_CYAN
+        val trailStartColor = if (isDefaultTrail) pearlColor else activeTrail.secondaryColor
+        val trailEndColor = if (isDefaultTrail) goldColor else activeTrail.previewColor
+        val coreStartColor = if (isDefaultTrail) Color.WHITE else lerpRgb(Color.WHITE, trailStartColor, 0.25f)
+        val coreEndColor = if (isDefaultTrail) Color.rgb(252, 224, 152) else lerpRgb(Color.WHITE, trailEndColor, 0.45f)
 
-        canvas.drawPath(reusablePath, trailOuterPaint)
-        canvas.drawPath(reusablePath, trailMidPaint)
-        canvas.drawPath(reusablePath, trailCorePaint)
+        trailOuterPaint.shader = null
+        trailMidPaint.shader = null
 
-        if (goldStarActive) {
-            fillPaint.color = withAlpha(goldColor, 235)
-            for (i in 2 until trail.size step 5) {
-                val pt = trail[i]
-                val starR = (4.0f + 1.3f * sin(engine.timeSec * 8f + i)) * density
-                canvas.save()
-                canvas.translate(pt.x, pt.y)
-                canvas.rotate((engine.timeSec * 65f + i * 24f) % 360f)
-                drawStar(canvas, 4, starR, starR * 0.36f, fillPaint)
-                canvas.restore()
+        for (pass in 0..2) {
+            val paint = when (pass) {
+                0 -> trailOuterPaint
+                1 -> trailMidPaint
+                else -> trailCorePaint
+            }
+            if (n == 2) {
+                reusablePath.reset()
+                reusablePath.moveTo(trail[0].x, trail[0].y)
+                reusablePath.quadTo(
+                    (trail[0].x + trail[1].x) * 0.5f,
+                    (trail[0].y + trail[1].y) * 0.5f,
+                    trail[1].x,
+                    trail[1].y
+                )
+                val mix = (0.25f + closureBoost + warmGoldBoost).coerceIn(0f, 1f)
+                paint.color = when (pass) {
+                    0 -> withAlpha(lerpRgb(trailStartColor, trailEndColor, mix), (36 + (26 + 15 * momentumT) * mix).toInt().coerceIn(0, 255))
+                    1 -> withAlpha(lerpRgb(trailStartColor, trailEndColor, mix), (108 + (36 + 20 * momentumT) * mix).toInt().coerceIn(0, 255))
+                    else -> withAlpha(lerpRgb(coreStartColor, coreEndColor, mix), 245)
+                }
+                paint.strokeWidth = when (pass) {
+                    0 -> (14f + 4f * mix + 3f * momentumT) * density
+                    1 -> (5.4f + 1.4f * mix + 0.8f * momentumT) * density
+                    else -> 2.3f * density
+                }
+                canvas.drawPath(reusablePath, paint)
+            } else {
+                for (i in 1 until n - 1) {
+                    val p0x = if (i == 1) trail[0].x else (trail[i - 1].x + trail[i].x) * 0.5f
+                    val p0y = if (i == 1) trail[0].y else (trail[i - 1].y + trail[i].y) * 0.5f
+                    val p2x = if (i == n - 2) trail[n - 1].x else (trail[i].x + trail[i + 1].x) * 0.5f
+                    val p2y = if (i == n - 2) trail[n - 1].y else (trail[i].y + trail[i + 1].y) * 0.5f
+                    val t = i.toFloat() / max(1, n - 2)
+                    val mix = (t * 0.92f + closureBoost + warmGoldBoost).coerceIn(0f, 1f)
+
+                    reusablePath.reset()
+                    reusablePath.moveTo(p0x, p0y)
+                    reusablePath.quadTo(trail[i].x, trail[i].y, p2x, p2y)
+
+                    paint.color = when (pass) {
+                        0 -> withAlpha(lerpRgb(trailStartColor, trailEndColor, mix), (36 + (26 + 15 * momentumT) * mix).toInt().coerceIn(0, 255))
+                        1 -> withAlpha(lerpRgb(trailStartColor, trailEndColor, mix), (108 + (36 + 20 * momentumT) * mix).toInt().coerceIn(0, 255))
+                        else -> withAlpha(lerpRgb(coreStartColor, coreEndColor, mix), 245)
+                    }
+                    paint.strokeWidth = when (pass) {
+                        0 -> (14f + 4f * mix + 3f * momentumT) * density
+                        1 -> (5.4f + 1.4f * mix + 0.8f * momentumT) * density
+                        else -> 2.3f * density
+                    }
+                    canvas.drawPath(reusablePath, paint)
+                }
             }
         }
 
-        if (trail.size >= 8) {
+        if (n >= 5) {
             val start = trail[0]
-            val pulse = 1f + 0.14f * sin(engine.timeSec * 7f)
-            strokePaint.color = withAlpha(glowColor, 190)
-            strokePaint.strokeWidth = 2f * density
-            canvas.drawCircle(start.x, start.y, 16f * density * pulse, strokePaint)
+            val pulse = 1f + 0.1f * sin(engine.timeSec * 5.2f)
+            val anchorCol = lerpRgb(trailStartColor, trailEndColor, (closureBoost * 2.1f).coerceIn(0f, 1f))
+            strokePaint.color = withAlpha(anchorCol, (140 + 115 * closureBoost).toInt().coerceIn(0, 255))
+            strokePaint.strokeWidth = 1.4f * density
+            canvas.drawCircle(start.x, start.y, 11f * density * pulse, strokePaint)
+            fillPaint.color = withAlpha(trailStartColor, 215)
+            canvas.drawCircle(start.x, start.y, 2.8f * density, fillPaint)
         }
     }
 
     private fun drawParticles(canvas: Canvas) {
         for (p in engine.particles) {
             val ratio = (p.life / p.maxLife).coerceIn(0f, 1f)
-            fillPaint.color = withAlpha(p.color, (255 * ratio).toInt())
-            canvas.drawCircle(p.x, p.y, p.radius * (0.35f + 0.65f * ratio), fillPaint)
+            if (p.isShard) {
+                canvas.save()
+                canvas.translate(p.x, p.y)
+                canvas.rotate(p.angle)
+                val sz = p.radius * (0.45f + 0.55f * ratio)
+                reusablePath.reset()
+                reusablePath.moveTo(-sz, -sz * p.aspect * 0.4f)
+                reusablePath.lineTo(sz * 0.9f, -sz * p.aspect)
+                reusablePath.lineTo(sz * 0.35f, sz * p.aspect)
+                reusablePath.close()
+                fillPaint.color = withAlpha(p.color, (200 * ratio).toInt())
+                canvas.drawPath(reusablePath, fillPaint)
+                strokePaint.color = Color.argb((140 * ratio).toInt(), 255, 255, 255)
+                strokePaint.strokeWidth = 0.65f * density
+                canvas.drawPath(reusablePath, strokePaint)
+                canvas.restore()
+            } else {
+                fillPaint.color = withAlpha(p.color, (220 * ratio).toInt())
+                canvas.drawCircle(p.x, p.y, p.radius * (0.35f + 0.65f * ratio), fillPaint)
+            }
         }
     }
 
     private fun drawCallouts(canvas: Canvas) {
-        monoPaint.textAlign = Paint.Align.CENTER
+        textPaint.textAlign = Paint.Align.CENTER
         for (c in engine.callouts) {
-            val alpha = ((c.life / c.maxLife) * 255f).toInt().coerceIn(0, 255)
-            monoPaint.textSize = 15f * density * c.scale
-            monoPaint.color = withAlpha(c.color, alpha)
-            canvas.drawText(c.text, c.x, c.y, monoPaint)
+            val alpha = ((c.life / c.maxLife) * 235f).toInt().coerceIn(0, 255)
+            textPaint.textSize = 13f * density * c.scale
+            textPaint.color = withAlpha(c.color, alpha)
+            canvas.drawText(c.text, c.x, c.y, textPaint)
         }
     }
 
     private fun drawHud(canvas: Canvas, w: Float) {
-        val topY = 16f * density
-        val sidePad = 14f * density
+        val topY = max(18f * density, safeTopPx + 8f * density)
+        val sidePad = 20f * density
 
-        // Top-left: Score counter + compact currency/stats readout (C:... · S:...)
-        monoPaint.textAlign = Paint.Align.LEFT
-        monoPaint.textSize = 21f * density
-        monoPaint.color = Color.WHITE
-        canvas.drawText(engine.score.toString(), sidePad, topY + 18f * density, monoPaint)
+        // Top-left: Minimalist off-white score + tiny gain underneath
+        textPaint.textAlign = Paint.Align.LEFT
+        textPaint.textSize = 26f * density
+        textPaint.color = Color.rgb(241, 245, 249)
+        canvas.drawText(String.format(Locale.US, "%,d", engine.score), sidePad, topY + 22f * density, textPaint)
 
-        monoPaint.textAlign = Paint.Align.LEFT
-        monoPaint.textSize = 9.5f * density
-        monoPaint.color = if (engine.reviveInvulnTimer > 0f) cyanColor else if (engine.isVip()) goldColor else Color.argb(185, 203, 213, 225)
-        val vipTag = if (engine.isVip()) "VIP 24H · " else ""
-        val runCoinsTag = if (engine.state == EngineState.PLAYING && engine.runCoins > 0) " (+${engine.runCoins})" else ""
-        val shieldTag = when {
-            engine.reviveInvulnTimer > 0f -> String.format(Locale.US, " · INV %.1fs", engine.reviveInvulnTimer)
-            engine.state == EngineState.PLAYING && engine.shieldCharges > 0 -> " · SHD"
-            else -> ""
-        }
-        canvas.drawText(
-            "${vipTag}C:${engine.totalCoins}${runCoinsTag} · S:${engine.getSparks()}${shieldTag}",
-            sidePad,
-            topY + 32f * density,
-            monoPaint
-        )
-
-        var leftBadgeTop = topY + 38f * density
-        val maxLeftBadgeRight = w * 0.5f - 62f * density
-        if (engine.state == EngineState.PLAYING && engine.isVip()) {
-            val vipBadgeText = "VIP ACTIVE • ${engine.getVipCountdownLabel()}"
-            var vipFontSize = 7.6f * density
-            monoPaint.textSize = vipFontSize
-            val maxBadgeW = (maxLeftBadgeRight - sidePad).coerceAtLeast(72f * density)
-            val measured = monoPaint.measureText(vipBadgeText) + 12f * density
-            if (measured > maxBadgeW) {
-                vipFontSize = max(6.2f * density, vipFontSize * ((maxBadgeW - 10f * density) / max(1f, monoPaint.measureText(vipBadgeText))))
-                monoPaint.textSize = vipFontSize
-            }
-            val badgeW = min(maxBadgeW, monoPaint.measureText(vipBadgeText) + 12f * density)
-            val badgeH = 14.5f * density
-            reusableRect.set(sidePad, leftBadgeTop, sidePad + badgeW, leftBadgeTop + badgeH)
-            fillPaint.color = Color.argb(205, 24, 19, 10)
-            canvas.drawRoundRect(reusableRect, badgeH * 0.5f, badgeH * 0.5f, fillPaint)
-            strokePaint.color = withAlpha(goldColor, 225)
-            strokePaint.strokeWidth = 1f * density
-            canvas.drawRoundRect(reusableRect, badgeH * 0.5f, badgeH * 0.5f, strokePaint)
-            monoPaint.textAlign = Paint.Align.CENTER
-            monoPaint.color = goldColor
-            canvas.drawText(vipBadgeText, reusableRect.centerX(), reusableRect.centerY() + 2.6f * density, monoPaint)
-            leftBadgeTop += badgeH + 4f * density
-        }
-
-        val activeTrial = engine.trialTrail
-        if (engine.state == EngineState.PLAYING && activeTrial != null) {
-            val badgeText = "TRIAL ACTIVE"
-            monoPaint.textSize = 8.0f * density
-            val badgeW = monoPaint.measureText(badgeText) + 12f * density
-            val badgeH = 14.5f * density
-            reusableRect.set(sidePad, leftBadgeTop, sidePad + badgeW, leftBadgeTop + badgeH)
-            fillPaint.color = Color.argb(200, 17, 22, 37)
-            canvas.drawRoundRect(reusableRect, badgeH * 0.5f, badgeH * 0.5f, fillPaint)
-            strokePaint.color = withAlpha(activeTrial.previewColor, 220)
-            strokePaint.strokeWidth = 1f * density
-            canvas.drawRoundRect(reusableRect, badgeH * 0.5f, badgeH * 0.5f, strokePaint)
-            monoPaint.textAlign = Paint.Align.CENTER
-            monoPaint.color = activeTrial.previewColor
-            canvas.drawText(badgeText, reusableRect.centerX(), reusableRect.centerY() + 2.8f * density, monoPaint)
-        }
-
-        // Top-center: Compact wave/timer line, thin progress bar, and fever multiplier
-        val cx = w * 0.5f
-        val waveText = if (engine.currentWave == TempoWave.GOLD_RUSH) {
-            String.format(Locale.US, "GOLD RUSH · %.0fs", engine.waveTimeRemaining)
-        } else {
-            String.format(Locale.US, "WAVE %d · %.0fs", engine.waveNumber, engine.waveTimeRemaining)
-        }
-        monoPaint.textAlign = Paint.Align.CENTER
-        monoPaint.textSize = 10f * density
-        monoPaint.color = if (engine.currentWave == TempoWave.GOLD_RUSH) {
-            goldColor
-        } else {
-            Color.rgb(148, 163, 184)
-        }
-        canvas.drawText(waveText, cx, topY + 10f * density, monoPaint)
-
-        val barW = min(w * 0.24f, 98f * density)
-        val barH = 4.5f * density
-        val barTop = topY + 15f * density
-        reusableRect.set(cx - barW * 0.5f, barTop, cx + barW * 0.5f, barTop + barH)
-        fillPaint.color = Color.argb(55, 148, 163, 184)
-        canvas.drawRoundRect(reusableRect, 3f * density, 3f * density, fillPaint)
-
-        val feverRatio = engine.feverProgress.coerceIn(0f, 1f)
-        if (feverRatio > 0.01f) {
-            reusableRect.right = reusableRect.left + barW * feverRatio
-            fillPaint.color = if (engine.feverTimeRemaining > 0f) goldColor else magentaColor
-            canvas.drawRoundRect(reusableRect, 3f * density, 3f * density, fillPaint)
-        }
-
-        monoPaint.textSize = 9.2f * density
-        monoPaint.color = if (engine.feverTimeRemaining > 0f) goldColor else Color.argb(185, 226, 232, 240)
-        val feverLabel = if (engine.feverTimeRemaining > 0f) {
-            if (engine.isVip()) {
-                String.format(Locale.US, "OVERDRIVE %.1fs · 3xC", engine.feverTimeRemaining)
-            } else {
-                String.format(Locale.US, "FEVER %.1fs · 2x", engine.feverTimeRemaining)
-            }
-        } else {
-            "FEVER ${(feverRatio * 100).toInt()}% · x${engine.combo}"
-        }
-        canvas.drawText(feverLabel, cx, barTop + 16f * density, monoPaint)
-
-        if (engine.state == EngineState.PLAYING && !engine.isTutorialActive && engine.isVip() && !engine.empUsedThisRun) {
-            val badgeText = "EMP READY [2x TAP]"
-            val pulse = 0.78f + 0.22f * sin(engine.timeSec * 5.2f)
-            monoPaint.textSize = 8.2f * density
-            val badgeW = monoPaint.measureText(badgeText) + 14f * density
-            val badgeH = 15f * density
-            val badgeTop = barTop + 21f * density
-            reusableRect.set(cx - badgeW * 0.5f, badgeTop, cx + badgeW * 0.5f, badgeTop + badgeH)
-            fillPaint.color = Color.argb(190, 24, 19, 10)
-            canvas.drawRoundRect(reusableRect, badgeH * 0.5f, badgeH * 0.5f, fillPaint)
-            strokePaint.color = withAlpha(goldColor, (195 * pulse).toInt())
-            strokePaint.strokeWidth = 1f * density
-            canvas.drawRoundRect(reusableRect, badgeH * 0.5f, badgeH * 0.5f, strokePaint)
-            monoPaint.color = withAlpha(goldColor, (245 * pulse).toInt())
-            canvas.drawText(badgeText, cx, badgeTop + 10.6f * density, monoPaint)
-        }
-
-        // Top-right: Compact pill buttons with thin borders for SHOP (#FFB800) & SFX (#00F0FF)
-        val pillH = 26f * density
-        val sfxW = 44f * density
-        val shopW = 48f * density
-        val gap = 5f * density
-
-        engine.muteButtonRect.set(w - sidePad - sfxW, topY, w - sidePad, topY + pillH)
-        drawHudChip(
-            canvas,
-            engine.muteButtonRect,
-            if (soundManager.isMuted()) "MUTE" else "SFX",
-            if (soundManager.isMuted()) Color.rgb(148, 163, 184) else cyanColor
-        )
-
-        engine.shopButtonRect.set(
-            engine.muteButtonRect.left - gap - shopW,
-            topY,
-            engine.muteButtonRect.left - gap,
-            topY + pillH
-        )
-        drawHudChip(canvas, engine.shopButtonRect, "SHOP", goldColor)
-
-        if (engine.state == EngineState.PLAYING) {
-            val pauseW = 26f * density
-            engine.pauseButtonRect.set(
-                engine.shopButtonRect.left - gap - pauseW,
-                topY,
-                engine.shopButtonRect.left - gap,
-                topY + pillH
+        if (engine.lastScoreGain > 0) {
+            val gainFade = (engine.lastScoreGainTimer / 0.8f).coerceIn(0.32f, 1f)
+            textPaint.textSize = 11f * density
+            textPaint.color = withAlpha(goldColor, (255 * gainFade).toInt())
+            canvas.drawText(
+                String.format(Locale.US, "+%,d", engine.lastScoreGain),
+                sidePad,
+                topY + 37f * density,
+                textPaint
             )
-            drawHudChip(canvas, engine.pauseButtonRect, "||", Color.argb(215, 226, 232, 240))
+        }
+
+        // Top-center: Sleek thin 'WAVE 01' progress line + frosted-glass rule pill banner
+        val cx = w * 0.5f
+        val waveLabel = String.format(Locale.US, "WAVE %02d", engine.waveNumber)
+        textPaint.textAlign = Paint.Align.CENTER
+        textPaint.textSize = 10f * density
+        textPaint.letterSpacing = 0.16f
+        textPaint.color = Color.argb(205, 203, 213, 225)
+        canvas.drawText(waveLabel, cx, topY + 14f * density, textPaint)
+        textPaint.letterSpacing = 0f
+
+        val barW = min(w * 0.25f, 96f * density)
+        val barH = 2f * density
+        val barTop = topY + 21f * density
+        reusableRect.set(cx - barW * 0.5f, barTop, cx + barW * 0.5f, barTop + barH)
+        fillPaint.color = Color.argb(32, 255, 255, 255)
+        canvas.drawRoundRect(reusableRect, barH * 0.5f, barH * 0.5f, fillPaint)
+
+        val waveProg = ((LoopEngine.WAVE_DURATION_SEC - engine.waveTimeRemaining) / LoopEngine.WAVE_DURATION_SEC).coerceIn(0.04f, 1f)
+        reusableRect.right = reusableRect.left + barW * waveProg
+        val barStartCol = when (engine.currentWave) {
+            TempoWave.POLARITY -> Color.rgb(165, 180, 252)
+            TempoWave.PULSE -> Color.rgb(94, 194, 198)
+            TempoWave.FLOW -> pearlColor
+        }
+        val barEndCol = when (engine.currentWave) {
+            TempoWave.PULSE -> Color.rgb(242, 123, 114)
+            else -> goldColor
+        }
+        fillPaint.shader = LinearGradient(
+            reusableRect.left, barTop, reusableRect.right, barTop,
+            barStartCol, barEndCol, Shader.TileMode.CLAMP
+        )
+        canvas.drawRoundRect(reusableRect, barH * 0.5f, barH * 0.5f, fillPaint)
+        fillPaint.shader = null
+
+        // Frosted-glass rule pill banner beneath the wave bar
+        val bannerText = when (engine.currentWave) {
+            TempoWave.FLOW -> "FLOW WAVE • ENCIRCLE & CHAIN"
+            TempoWave.POLARITY -> "POLARITY WAVE • MATCH OUTER RING"
+            TempoWave.PULSE -> "PULSE WAVE • LOOP ON DORMANT"
+        }
+        textPaint.textSize = 8.6f * density
+        textPaint.letterSpacing = 0.12f
+        val pillW = min(w - 110f * density, textPaint.measureText(bannerText) + 22f * density)
+        val pillH = 20f * density
+        val pillTop = barTop + 8f * density
+        reusableRect.set(cx - pillW * 0.5f, pillTop, cx + pillW * 0.5f, pillTop + pillH)
+        fillPaint.color = Color.argb(16, 255, 255, 255)
+        canvas.drawRoundRect(reusableRect, pillH * 0.5f, pillH * 0.5f, fillPaint)
+        strokePaint.color = Color.argb(38, 255, 255, 255)
+        strokePaint.strokeWidth = 0.9f * density
+        canvas.drawRoundRect(reusableRect, pillH * 0.5f, pillH * 0.5f, strokePaint)
+        textPaint.color = Color.rgb(226, 232, 240)
+        canvas.drawText(bannerText, cx, pillTop + 13.2f * density, textPaint)
+        textPaint.letterSpacing = 0f
+
+        // Top-right: Single minimalist translucent circular pause button ('||')
+        engine.muteButtonRect.setEmpty()
+        engine.shopButtonRect.setEmpty()
+        if (engine.state == EngineState.PLAYING) {
+            val btnSize = 36f * density
+            val pLeft = w - sidePad - btnSize
+            engine.pauseButtonRect.set(pLeft, topY + 2f * density, pLeft + btnSize, topY + 2f * density + btnSize)
+            val pcx = engine.pauseButtonRect.centerX()
+            val pcy = engine.pauseButtonRect.centerY()
+            fillPaint.color = Color.argb(20, 255, 255, 255)
+            canvas.drawCircle(pcx, pcy, btnSize * 0.5f, fillPaint)
+            strokePaint.color = Color.argb(42, 255, 255, 255)
+            strokePaint.strokeWidth = 1f * density
+            canvas.drawCircle(pcx, pcy, btnSize * 0.5f, strokePaint)
+
+            val barHalfH = 5.5f * density
+            val barOffsetX = 3.2f * density
+            strokePaint.color = Color.rgb(241, 245, 249)
+            strokePaint.strokeWidth = 2f * density
+            canvas.drawLine(pcx - barOffsetX, pcy - barHalfH, pcx - barOffsetX, pcy + barHalfH, strokePaint)
+            canvas.drawLine(pcx + barOffsetX, pcy - barHalfH, pcx + barOffsetX, pcy + barHalfH, strokePaint)
         } else {
             engine.pauseButtonRect.setEmpty()
         }

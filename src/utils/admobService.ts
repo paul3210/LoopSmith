@@ -12,12 +12,32 @@ let interstitialLoadPromise: Promise<boolean> | null = null;
 let preparedRewardedId: string | null = null;
 let rewardedLoadPromise: Promise<boolean> | null = null;
 
+export interface AndroidAdMobBridge {
+  showRewardedAd?: (placement?: string) => boolean | Promise<boolean>;
+  showInterstitialAd?: () => boolean | Promise<boolean>;
+  isReady?: () => boolean;
+}
+
+function getAndroidAdMobBridge(): AndroidAdMobBridge | null {
+  if (typeof window === 'undefined') return null;
+  const w = window as unknown as { AndroidAdMob?: AndroidAdMobBridge };
+  return w.AndroidAdMob && typeof w.AndroidAdMob === 'object' ? w.AndroidAdMob : null;
+}
+
 export function isNativePlatform(): boolean {
-  return Capacitor.isNativePlatform();
+  try {
+    return Capacitor.isNativePlatform() || Boolean(getAndroidAdMobBridge());
+  } catch {
+    return false;
+  }
+}
+
+export function hasAndroidBridge(): boolean {
+  return Boolean(getAndroidAdMobBridge());
 }
 
 export async function initializeNativeAdMob(): Promise<boolean> {
-  if (!isNativePlatform()) return false;
+  if (!Capacitor.isNativePlatform()) return Boolean(getAndroidAdMobBridge());
   if (!initPromise) {
     initPromise = AdMob.initialize({
       initializeForTesting: !IS_PRODUCTION,
@@ -58,7 +78,16 @@ export async function preloadNativeInterstitial(): Promise<boolean> {
 }
 
 export async function showNativeInterstitial(): Promise<boolean> {
-  if (!isNativePlatform()) return false;
+  const bridge = getAndroidAdMobBridge();
+  if (bridge && typeof bridge.showInterstitialAd === 'function') {
+    try {
+      const res = await bridge.showInterstitialAd();
+      return res !== false;
+    } catch {
+      return false;
+    }
+  }
+  if (!Capacitor.isNativePlatform()) return false;
   if (preparedInterstitialId === null) {
     const loaded = await preloadNativeInterstitial();
     if (!loaded || preparedInterstitialId === null) return false;
@@ -122,8 +151,17 @@ export async function preloadNativeRewarded(): Promise<boolean> {
   return rewardedLoadPromise;
 }
 
-export async function showNativeRewarded(): Promise<{ rewarded: boolean; failed: boolean }> {
-  if (!isNativePlatform()) return { rewarded: false, failed: true };
+export async function showNativeRewarded(placement?: string): Promise<{ rewarded: boolean; failed: boolean }> {
+  const bridge = getAndroidAdMobBridge();
+  if (bridge && typeof bridge.showRewardedAd === 'function') {
+    try {
+      const res = await bridge.showRewardedAd(placement);
+      return { rewarded: Boolean(res), failed: !res };
+    } catch {
+      return { rewarded: false, failed: true };
+    }
+  }
+  if (!Capacitor.isNativePlatform()) return { rewarded: false, failed: true };
   if (preparedRewardedId === null) {
     const loaded = await preloadNativeRewarded();
     if (!loaded || preparedRewardedId === null) {

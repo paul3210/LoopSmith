@@ -8,6 +8,8 @@ import android.view.WindowInsetsController
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.OnBackPressedCallback
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
 
 class MainActivity : ComponentActivity(), MonetizationHost {
 
@@ -57,6 +59,15 @@ class MainActivity : ComponentActivity(), MonetizationHost {
             soundManager = soundManager
         )
         setContentView(gameView)
+
+        ViewCompat.setOnApplyWindowInsetsListener(gameView) { _, insets ->
+            val topInset = insets.getInsetsIgnoringVisibility(
+                WindowInsetsCompat.Type.displayCutout() or WindowInsetsCompat.Type.systemBars()
+            ).top
+            gameView.setSafeTopInset(topInset.toFloat())
+            insets
+        }
+        ViewCompat.requestApplyInsets(gameView)
 
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         applyImmersiveFullscreen()
@@ -122,6 +133,9 @@ class MainActivity : ComponentActivity(), MonetizationHost {
     }
 
     override fun onPause() {
+        if (::loopEngine.isInitialized) {
+            loopEngine.onAppBackgrounded()
+        }
         gameView.pauseLoop()
         super.onPause()
     }
