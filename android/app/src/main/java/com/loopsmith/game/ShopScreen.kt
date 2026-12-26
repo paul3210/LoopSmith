@@ -34,25 +34,25 @@ enum class ArmoryUpgrade(
         id = "fever_magnet",
         title = "Fever Magnet",
         levelCosts = intArrayOf(300, 750, 1850, 4200, 9500),
-        accentColor = Color.rgb(232, 121, 249)
+        accentColor = Color.rgb(196, 165, 250)
     ),
     SHIELD_MATRIX(
         id = "shield_matrix",
         title = "Shield Matrix",
         levelCosts = intArrayOf(500, 1200, 2800, 6200, 13500),
-        accentColor = Color.rgb(0, 240, 255)
+        accentColor = Color.rgb(110, 231, 245)
     ),
     COMBO_MULTIPLIER(
         id = "combo_multiplier",
         title = "Combo Multiplier",
         levelCosts = intArrayOf(250, 650, 1600, 3800, 8500),
-        accentColor = Color.rgb(255, 184, 0)
+        accentColor = Color.rgb(245, 196, 105)
     ),
     COIN_SURGE(
         id = "coin_surge",
         title = "Coin Surge",
         levelCosts = intArrayOf(400, 950, 2200, 5000, 11000),
-        accentColor = Color.rgb(52, 211, 153)
+        accentColor = Color.rgb(126, 224, 214)
     );
 
     fun nextLevelCost(currentLevel: Int): Int {
@@ -123,18 +123,18 @@ class ShopScreen(
     private val soundManager: SoundManager,
     private val hapticManager: HapticManager
 ) {
-    private val bgColor = Color.rgb(9, 12, 20)           // #090C14
-    private val panelTopColor = Color.rgb(13, 19, 34)   // #0D1322
-    private val panelBotColor = Color.rgb(20, 29, 51)   // #141D33
-    private val vipTopColor = Color.rgb(30, 23, 10)     // #1E170A
-    private val vipBotColor = Color.rgb(43, 31, 10)     // #2B1F0A
-    private val cyanColor = Color.rgb(0, 240, 255)      // #00F0FF
-    private val goldColor = Color.rgb(255, 184, 0)      // #FFB800
-    private val magentaColor = Color.rgb(232, 121, 249) // #E879F9
-    private val emeraldColor = Color.rgb(52, 211, 153)  // #34D399
-    private val slateFill = Color.rgb(28, 37, 56)
-    private val slateBevel = Color.rgb(14, 19, 32)
-    private val slateText = Color.rgb(148, 163, 184)
+    private val bgColor = Color.rgb(18, 22, 30)          // #12161E Matte slate-obsidian
+    private val panelTopColor = Color.argb(206, 26, 33, 46)
+    private val panelBotColor = Color.argb(226, 20, 26, 37)
+    private val vipTopColor = Color.argb(214, 38, 30, 18)
+    private val vipBotColor = Color.argb(232, 28, 22, 14)
+    private val cyanColor = Color.rgb(110, 231, 245)     // Soft studio sea-glass
+    private val goldColor = Color.rgb(245, 196, 105)     // Warm studio gold
+    private val magentaColor = Color.rgb(196, 165, 250)  // Muted iris
+    private val emeraldColor = Color.rgb(126, 224, 214)  // Frosted mint
+    private val slateFill = Color.rgb(34, 41, 54)
+    private val slateBevel = Color.rgb(20, 24, 33)
+    private val slateText = Color.rgb(164, 174, 190)
 
     private val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
     private val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -145,12 +145,12 @@ class ShopScreen(
     private val gridPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
         strokeWidth = 1f
-        color = Color.argb(24, 0, 240, 255)
+        color = Color.argb(0, 255, 255, 255)
     }
     private val outerFramePaint = Paint().apply {
         style = Paint.Style.STROKE
         strokeWidth = 1f
-        color = Color.argb(56, 0, 240, 255)
+        color = Color.argb(28, 255, 255, 255)
     }
     private val titlePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
@@ -546,35 +546,29 @@ class ShopScreen(
     }
 
     private fun drawAmbientBackground(canvas: Canvas, w: Float, h: Float) {
-        val colStep = w / 6f
-        val rowStep = h / 11f
-        val dx = (timeSec * 6f * density) % colStep
-        val dy = (timeSec * 4f * density) % rowStep
-
-        var x = -colStep + dx
-        while (x < w + colStep) {
-            canvas.drawLine(x, 0f, x, h, gridPaint)
-            x += colStep
-        }
-        var y = -rowStep + dy
-        while (y < h + rowStep) {
-            canvas.drawLine(0f, y, w, y, gridPaint)
-            y += rowStep
-        }
-
-        val pulseAlpha = (16 + 10 * sin(timeSec * 1.4f)).toInt().coerceIn(8, 30)
-        fillPaint.color = withAlpha(cyanColor, pulseAlpha)
-        canvas.drawCircle(w * 0.5f, h * 0.32f, min(w, h) * 0.45f, fillPaint)
+        val pulseAlpha = (42 + 12 * sin(timeSec * 0.9f)).toInt().coerceIn(28, 60)
+        fillPaint.shader = RadialGradient(
+            w * 0.5f,
+            h * 0.36f,
+            max(w, h) * 0.58f,
+            intArrayOf(
+                Color.argb(pulseAlpha, 66, 86, 118),
+                Color.argb(28, 28, 36, 52),
+                Color.TRANSPARENT
+            ),
+            floatArrayOf(0f, 0.52f, 1f),
+            Shader.TileMode.CLAMP
+        )
+        canvas.drawRect(0f, 0f, w, h, fillPaint)
+        fillPaint.shader = null
 
         for (spark in ambientSparks) {
-            val sx = spark.xRatio * w + sin(timeSec * 1.2f + spark.driftPhase) * 8f * density
+            val sx = spark.xRatio * w + sin(timeSec * 1.1f + spark.driftPhase) * 8f * density
             val sy = spark.yRatio * h
-            val alpha = (95 + 75 * sin(timeSec * 3.1f + spark.driftPhase)).toInt().coerceIn(30, 175)
+            val alpha = (34 + 28 * sin(timeSec * 2.2f + spark.driftPhase)).toInt().coerceIn(14, 72)
             fillPaint.color = withAlpha(spark.color, alpha)
             canvas.drawCircle(sx, sy, spark.sizeDp * density, fillPaint)
         }
-
-        canvas.drawRect(0.5f, 0.5f, w - 0.5f, h - 0.5f, outerFramePaint)
     }
 
     private fun drawObsidianCardShell(
@@ -841,7 +835,7 @@ class ShopScreen(
         val radius = 12f * density
         fillPaint.color = panelTopColor
         canvas.drawRoundRect(rect, radius, radius, fillPaint)
-        strokePaint.color = Color.argb(60, 0, 240, 255)
+        strokePaint.color = Color.argb(38, 255, 255, 255)
         strokePaint.strokeWidth = 1f * density
         canvas.drawRoundRect(rect, radius, radius, strokePaint)
 
